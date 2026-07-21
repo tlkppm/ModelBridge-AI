@@ -13,6 +13,7 @@ const PERMISSIONS = [
   { code: 'plan.manage', name: '套餐管理', description: '套餐与订阅' },
   { code: 'api.manage', name: 'API 管理', description: '渠道与网关' },
   { code: 'billing.manage', name: '账单管理', description: '余额与计费' },
+  { code: 'quota.manage', name: '额度管理', description: '重置/调整用户套餐额度' },
   { code: 'settings.manage', name: '系统设置', description: '平台配置' },
   { code: 'health.manage', name: '健康监控', description: '健康中心与事件' },
   { code: 'cache.manage', name: '缓存管理', description: 'AI 缓存' },
@@ -53,7 +54,7 @@ const ROLES: Array<{
     code: 'SUPPORT',
     name: '客服',
     description: '用户支持',
-    perms: ['user.manage', 'billing.manage', 'analytics.view'],
+    perms: ['user.manage', 'billing.manage', 'quota.manage', 'analytics.view'],
   },
   {
     code: 'USER',
@@ -302,22 +303,28 @@ async function main() {
     const cacheHitFree = data.cacheHitFree !== false;
     const planType = data.planType === 'WORKSPACE' ? 'WORKSPACE' : 'PERSONAL';
     const monthlyCredit = data.monthlyCredit ?? 0;
-    return prisma.plan.upsert({
+    const modelAccessMode = data.allowAllModels ? 'ALL' : 'SPECIFIC';
+    const cacheBilling = cacheHitFree ? 'FREE_ON_HIT' : 'NORMAL';
+    const plan = await prisma.plan.upsert({
       where: { name },
       update: {
         description: data.description,
         monthlyPrice: data.monthlyPrice,
         yearlyPrice: data.yearlyPrice,
         displayOrder: data.displayOrder,
-        dailyHours: data.dailyHours,
-        weeklyHours: data.weeklyHours,
-        monthlyHours: data.monthlyHours,
-        monthlyTokens: data.monthlyTokens,
+        dailyHours: 0,
+        weeklyHours: 0,
+        monthlyHours: 0,
+        monthlyTokens: 0,
         monthlyCredit,
         dailyRequests: data.dailyRequests,
         monthlyRequests: data.monthlyRequests,
         allowAllModels: data.allowAllModels,
+        modelAccessMode,
+        modelGroupKeys: '[]',
         cacheHitFree,
+        cacheBilling,
+        cacheDiscount: 0.5,
         highlight: data.highlight,
         badge: data.badge,
         planType,
@@ -331,15 +338,19 @@ async function main() {
         monthlyPrice: data.monthlyPrice,
         yearlyPrice: data.yearlyPrice,
         displayOrder: data.displayOrder,
-        dailyHours: data.dailyHours,
-        weeklyHours: data.weeklyHours,
-        monthlyHours: data.monthlyHours,
-        monthlyTokens: data.monthlyTokens,
+        dailyHours: 0,
+        weeklyHours: 0,
+        monthlyHours: 0,
+        monthlyTokens: 0,
         monthlyCredit,
         dailyRequests: data.dailyRequests,
         monthlyRequests: data.monthlyRequests,
         allowAllModels: data.allowAllModels,
+        modelAccessMode,
+        modelGroupKeys: '[]',
         cacheHitFree,
+        cacheBilling,
+        cacheDiscount: 0.5,
         highlight: data.highlight,
         badge: data.badge,
         planType,
@@ -348,17 +359,102 @@ async function main() {
         status: Status.ACTIVE,
       },
     });
+
+    await prisma.planLimit.deleteMany({ where: { planId: plan.id } });
+    await prisma.planQuotaItem.deleteMany({ where: { planId: plan.id } });
+
+    const limits: Array<{
+      limitType: string;
+      value: number;
+      unit: string;
+      resetType: string;
+      resetTime: string;
+      enabled: boolean;
+      sortOrder: number;
+    }> = [];
+
+    if (monthlyCredit > 0 || name === 'Ultra') {
+      limits.push({
+        limitType: 'CREDIT',
+        value: monthlyCredit,
+        unit: 'USD',
+        resetType: 'monthly',
+        resetTime: '1 00:00 UTC',
+        enabled: true,
+        sortOrder: 10,
+      });
+    }
+    if (data.dailyRequests > 0) {
+      limits.push({
+        limitType: 'REQUEST_DAY',
+        value: data.dailyRequests,
+        unit: 'REQUEST',
+        resetType: 'daily',
+        resetTime: '00:00 UTC',
+        enabled: true,
+        sortOrder: 40,
+      });
+    }
+    if (data.monthlyRequests > 0) {
+      limits.push({
+        limitType: 'REQUEST_MONTH',
+        value: data.monthlyRequests,
+        unit: 'REQUEST',
+        resetType: 'monthly',
+        resetTime: '1 00:00 UTC',
+        enabled: true,
+        sortOrder: 50,
+      });
+    }
+
+    if (limits.length) {
+      await prisma.planLimit.createMany({
+        data: limits.map((l) => ({
+          planId: plan.id,
+          limitType: l.limitType,
+          value: l.value,
+          unit: l.unit,
+          resetType: l.resetType,
+          resetTime: l.resetTime,
+          enabled: l.enabled,
+          sortOrder: l.sortOrder,
+          meta: '{}',
+        })),
+      });
+      await prisma.planQuotaItem.createMany({
+        data: limits
+          .filter((l) =>
+            ['CREDIT', 'REQUEST_DAY', 'REQUEST_MONTH'].includes(l.limitType),
+          )
+          .map((l) => ({
+            planId: plan.id,
+            quotaType:
+              l.limitType === 'REQUEST_DAY'
+                ? 'REQUEST_DAILY'
+                : l.limitType === 'REQUEST_MONTH'
+                  ? 'REQUEST_MONTHLY'
+                  : 'CREDIT',
+            enabled: l.enabled,
+            limitValue: l.value,
+            unit: l.unit,
+            resetCycle: l.resetType === 'daily' ? 'daily' : 'monthly',
+            sortOrder: l.sortOrder,
+          })),
+      });
+    }
+
+    return plan;
   }
 
   await upsertPlan('Free', {
-    description: '免费试用，额度有限。管理员配置模型后即可使用。',
+    description: '免费试用，按 AI Credit 计费。管理员配置模型后即可使用。',
     monthlyPrice: 0,
     yearlyPrice: 0,
     displayOrder: 10,
-    dailyHours: 0.5,
-    weeklyHours: 2,
-    monthlyHours: 5,
-    monthlyTokens: 100_000,
+    dailyHours: 0,
+    weeklyHours: 0,
+    monthlyHours: 0,
+    monthlyTokens: 0,
     monthlyCredit: 5,
     dailyRequests: 50,
     monthlyRequests: 1000,
@@ -368,14 +464,14 @@ async function main() {
   });
 
   await upsertPlan('Pro', {
-    description: '个人开发者套餐。用账户余额购买，每周/每日额度自动重置。',
+    description: '个人开发者套餐。统一 AI Credit 美元计费，不足回落账户余额。',
     monthlyPrice: 19,
     yearlyPrice: 190,
     displayOrder: 20,
-    dailyHours: 2,
-    weeklyHours: 10,
-    monthlyHours: 40,
-    monthlyTokens: 1_000_000,
+    dailyHours: 0,
+    weeklyHours: 0,
+    monthlyHours: 0,
+    monthlyTokens: 0,
     monthlyCredit: 50,
     dailyRequests: 500,
     monthlyRequests: 15_000,
@@ -385,13 +481,13 @@ async function main() {
   });
 
   await upsertPlan('Ultra', {
-    description: '高额度套餐。账户余额购买，适合团队与重度使用。',
+    description: '高额度套餐。适合团队与重度使用，默认 AI Credit 为主限制。',
     monthlyPrice: 49,
     yearlyPrice: 490,
     displayOrder: 30,
-    dailyHours: 8,
-    weeklyHours: 40,
-    monthlyHours: 160,
+    dailyHours: 0,
+    weeklyHours: 0,
+    monthlyHours: 0,
     monthlyTokens: 0,
     monthlyCredit: 200,
     dailyRequests: 0,
@@ -402,14 +498,14 @@ async function main() {
   });
 
   await upsertPlan('Team', {
-    description: 'AI 工作空间团队套餐。共享席位、模型权限与团队额度。',
+    description: 'AI 工作空间团队套餐。共享席位、模型权限与团队 AI Credit。',
     monthlyPrice: 99,
     yearlyPrice: 990,
     displayOrder: 40,
     dailyHours: 0,
     weeklyHours: 0,
     monthlyHours: 0,
-    monthlyTokens: 5_000_000,
+    monthlyTokens: 0,
     monthlyCredit: 500,
     dailyRequests: 0,
     monthlyRequests: 100_000,
@@ -424,7 +520,7 @@ async function main() {
   console.log('Seed completed.');
   console.log(`Admin: ${admin.username} / ${adminPassword} (roleCode=SUPER_ADMIN)`);
   console.log('RBAC roles + user levels + provider error codes ready.');
-  console.log('Plans: Free / Pro / Ultra / Team(WORKSPACE)');
+  console.log('Plans: Free / Pro / Ultra / Team(WORKSPACE) · plan_limits');
 }
 
 main()

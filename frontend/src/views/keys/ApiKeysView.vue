@@ -105,7 +105,7 @@
 
 <script setup lang="ts">
 import { nextTick, onMounted, reactive, ref } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiKeysApi, projectsApi } from '@/api'
 import CaptchaVerify from '@/components/CaptchaVerify.vue'
 import type { ApiKeyItem, ProjectItem } from '@/types'
@@ -189,7 +189,15 @@ async function submit() {
         projectId: form.projectId || undefined,
         captchaToken: captchaToken.value || undefined,
       })
-      toastSuccess(`已创建：${data.key}`)
+      toastSuccess('新的连接权限已生成。一段连接未来的能力，现在掌握在你手中。')
+      if (data?.key) {
+        ElMessage({
+          type: 'success',
+          duration: 8000,
+          showClose: true,
+          message: `Key：${data.key}`,
+        })
+      }
     }
     visible.value = false
     await load()

@@ -55,11 +55,23 @@ export class AllExceptionsFilter implements ExceptionFilter {
         response.status(status).json(exception.getResponse());
         return;
       }
+      const codeMap: Record<number, string> = {
+        401: 'invalid_api_key',
+        402: 'insufficient_credit',
+        403: 'permission_denied',
+        404: 'not_found',
+        429: 'rate_limit',
+        500: 'model_error',
+        502: 'upstream_error',
+        503: 'model_unavailable',
+        504: 'model_timeout',
+      };
+      const msg = Array.isArray(message) ? message.join('; ') : message;
       response.status(status).json({
         error: {
-          message: Array.isArray(message) ? message.join('; ') : message,
+          code: codeMap[status] || error || `http_${status}`,
+          message: msg,
           type: error,
-          code: status,
         },
       });
       return;

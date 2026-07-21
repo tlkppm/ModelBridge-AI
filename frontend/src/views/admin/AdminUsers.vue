@@ -250,22 +250,133 @@
             </el-table>
           </el-tab-pane>
 
-          <el-tab-pane label="额度" name="quota">
-            <el-table :data="detail.quotas" size="small" max-height="200" empty-text="无额度">
-              <el-table-column prop="quotaType" label="类型" width="100" />
-              <el-table-column prop="total" label="总量" width="100" />
-              <el-table-column prop="used" label="已用" width="100" />
-              <el-table-column label="冻结" width="80">
-                <template #default="{ row }">{{ row.frozen ? '是' : '否' }}</template>
-              </el-table-column>
-              <el-table-column label="操作" width="100">
-                <template #default="{ row }">
-                  <el-button link type="warning" @click="toggleFreeze(row)">
-                    {{ row.frozen ? '解冻' : '冻结' }}
+          <el-tab-pane label="额度管理" name="quota">
+            <div v-loading="quotaLoading" class="space-y-4">
+              <div class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div class="text-xs font-medium uppercase tracking-wide text-slate-400">
+                      当前套餐
+                    </div>
+                    <div class="mt-1 text-base font-semibold text-slate-900">
+                      {{ quotaOverview?.plan?.name || '未订阅' }}
+                    </div>
+                    <div class="mt-1 text-xs text-slate-500">
+                      有效期：
+                      {{ fmtTime(quotaOverview?.plan?.startTime) }}
+                      至
+                      {{ fmtTime(quotaOverview?.plan?.endTime) }}
+                    </div>
+                  </div>
+                  <div class="text-right">
+                    <div class="text-xs text-slate-400">美元余额</div>
+                    <div class="text-lg font-semibold text-slate-900">
+                      ${{ Number(quotaOverview?.user?.balance ?? detail?.user?.balance ?? 0).toFixed(4) }}
+                    </div>
+                  </div>
+                </div>
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <el-button type="primary" size="small" @click="openResetQuota">
+                    重置套餐额度
                   </el-button>
-                </template>
-              </el-table-column>
-            </el-table>
+                  <el-button size="small" @click="openAdjustQuota">自定义调整</el-button>
+                  <el-button size="small" @click="loadQuotaOverview">刷新</el-button>
+                </div>
+              </div>
+
+              <div class="grid gap-2 sm:grid-cols-2">
+                <div
+                  v-for="q in quotaOverview?.quotas || []"
+                  :key="q.key"
+                  class="rounded-lg border border-slate-200 bg-white p-3"
+                >
+                  <div class="text-xs font-medium text-slate-500">{{ q.title }}</div>
+                  <div class="mt-1 text-sm font-semibold text-slate-900">
+                    {{ q.usedLabel || q.used }} / {{ q.limitLabel || q.limit || '不限' }}
+                  </div>
+                  <div class="mt-1 text-[11px] text-slate-400">
+                    剩余 {{ q.remainingLabel ?? q.remaining ?? '-' }}
+                    <span v-if="q.overrideBonus"> · 覆盖 +{{ q.overrideBonus }}</span>
+                  </div>
+                </div>
+                <div class="rounded-lg border border-slate-200 bg-white p-3">
+                  <div class="text-xs font-medium text-slate-500">账户 Token 额度</div>
+                  <div class="mt-1 text-sm font-semibold text-slate-900">
+                    {{ fmtNum(quotaOverview?.tokenQuota?.used) }} /
+                    {{ fmtNum(quotaOverview?.tokenQuota?.total) }}
+                  </div>
+                  <div class="mt-1 text-[11px] text-slate-400">
+                    剩余 {{ fmtNum(quotaOverview?.tokenQuota?.remaining) }}
+                    ·
+                    {{ quotaOverview?.tokenQuota?.frozen ? '已冻结' : '正常' }}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="mb-2 text-xs font-medium text-slate-500">额度时间线</div>
+                <div
+                  v-if="!(quotaOverview?.timeline || []).length"
+                  class="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400"
+                >
+                  暂无记录
+                </div>
+                <ul v-else class="max-h-48 space-y-2 overflow-y-auto">
+                  <li
+                    v-for="(item, idx) in quotaOverview.timeline"
+                    :key="idx"
+                    class="rounded-lg border border-slate-100 bg-white px-3 py-2"
+                  >
+                    <div class="text-[11px] text-slate-400">{{ fmtTime(item.at) }}</div>
+                    <div class="text-sm font-medium text-slate-800">{{ item.title }}</div>
+                    <div v-if="item.detail" class="text-xs text-slate-500">{{ item.detail }}</div>
+                  </li>
+                </ul>
+              </div>
+
+              <div>
+                <div class="mb-2 text-xs font-medium text-slate-500">额度变更日志</div>
+                <el-table
+                  :data="quotaOverview?.logs || []"
+                  size="small"
+                  max-height="220"
+                  empty-text="无变更记录"
+                >
+                  <el-table-column prop="adminName" label="管理员" width="90" />
+                  <el-table-column prop="type" label="类型" width="80" />
+                  <el-table-column prop="quotaTypeLabel" label="额度" min-width="110" />
+                  <el-table-column label="变更" width="90">
+                    <template #default="{ row }">
+                      {{ row.delta > 0 ? '+' : '' }}{{ row.delta }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="reason" label="原因" min-width="120" show-overflow-tooltip />
+                  <el-table-column prop="ip" label="IP" width="110" />
+                  <el-table-column label="时间" width="140">
+                    <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+                  </el-table-column>
+                </el-table>
+              </div>
+
+              <div>
+                <div class="mb-2 text-xs font-medium text-slate-500">遗留 UserQuota 表</div>
+                <el-table :data="detail.quotas" size="small" max-height="140" empty-text="无">
+                  <el-table-column prop="quotaType" label="类型" width="100" />
+                  <el-table-column prop="total" label="总量" width="100" />
+                  <el-table-column prop="used" label="已用" width="100" />
+                  <el-table-column label="冻结" width="80">
+                    <template #default="{ row }">{{ row.frozen ? '是' : '否' }}</template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="100">
+                    <template #default="{ row }">
+                      <el-button link type="warning" @click="toggleFreeze(row)">
+                        {{ row.frozen ? '解冻' : '冻结' }}
+                      </el-button>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </div>
+            </div>
           </el-tab-pane>
 
           <el-tab-pane label="套餐" name="plan">
@@ -347,11 +458,67 @@
         </el-tabs>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="resetVisible" title="确认重置该用户套餐额度？" width="520px" destroy-on-close>
+      <div class="space-y-3 text-sm text-slate-700">
+        <div>用户：{{ detail?.user?.username || '-' }}</div>
+        <div>套餐：{{ quotaOverview?.plan?.name || '未订阅' }}</div>
+        <el-radio-group v-model="resetMode" class="mt-2">
+          <el-radio value="all">重置全部额度</el-radio>
+          <el-radio value="partial">仅重置所选类型</el-radio>
+        </el-radio-group>
+        <div v-if="resetMode === 'partial'" class="rounded-lg border border-slate-200 p-3">
+          <el-checkbox-group v-model="resetTypes">
+            <el-checkbox value="dailyRequests">每日请求</el-checkbox>
+            <el-checkbox value="monthlyTokens">Token 额度</el-checkbox>
+            <el-checkbox value="monthlyCredit">美元额度（AI Credit）</el-checkbox>
+            <el-checkbox value="token">账户 Token</el-checkbox>
+          </el-checkbox-group>
+        </div>
+        <div v-else class="rounded-lg border border-emerald-100 bg-emerald-50/60 p-3 text-xs leading-6 text-emerald-900">
+          <div>重置每日请求次数</div>
+          <div>恢复 Token 额度</div>
+          <div>恢复美元额度（AI Credit）</div>
+        </div>
+        <el-input v-model="resetReason" type="textarea" :rows="2" placeholder="操作原因（必填）" />
+      </div>
+      <template #footer>
+        <el-button @click="resetVisible = false">取消</el-button>
+        <el-button type="primary" :loading="quotaSaving" @click="confirmResetQuota">确认重置</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="adjustVisible" title="自定义调整额度" width="560px" destroy-on-close>
+      <div class="space-y-3">
+        <el-form label-width="110px">
+          <el-form-item label="额度类型">
+            <el-select v-model="adjustForm.quotaType" class="w-full">
+              <el-option label="AI Credit（美元）" value="monthlyCredit" />
+              <el-option label="每日请求次数" value="dailyRequests" />
+              <el-option label="月 Token" value="monthlyTokens" />
+              <el-option label="账户余额（美元）" value="balance" />
+              <el-option label="账户 Token" value="token" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="调整量">
+            <el-input-number v-model="adjustForm.delta" :step="1" class="w-full" />
+            <div class="mt-1 text-[11px] text-slate-400">正数增加，负数扣减。例：+50 美元 / +5000 次 / +2M Token</div>
+          </el-form-item>
+          <el-form-item label="原因">
+            <el-input v-model="adjustForm.reason" type="textarea" :rows="2" placeholder="活动补偿 / 异常纠正 等" />
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="adjustVisible = false">取消</el-button>
+        <el-button type="primary" :loading="quotaSaving" @click="confirmAdjustQuota">确认调整</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, plansApi } from '@/api'
 import type { UserInfo } from '@/types'
@@ -385,6 +552,31 @@ const detailLoading = ref(false)
 const detail = ref<any>(null)
 const detailTab = ref('keys')
 const currentId = ref('')
+
+const quotaLoading = ref(false)
+const quotaOverview = ref<any>(null)
+const quotaSaving = ref(false)
+const resetVisible = ref(false)
+const resetMode = ref<'all' | 'partial'>('all')
+const resetTypes = ref<string[]>([
+  'dailyRequests',
+  'monthlyTokens',
+  'monthlyCredit',
+  'token',
+])
+const resetReason = ref('管理员重置套餐额度')
+const adjustVisible = ref(false)
+const adjustForm = ref({
+  quotaType: 'monthlyCredit',
+  delta: 50,
+  reason: '活动补偿',
+})
+
+watch(detailTab, (tab) => {
+  if (tab === 'quota' && currentId.value) {
+    loadQuotaOverview()
+  }
+})
 
 function fmtTime(v?: string | null) {
   if (!v) return '-'
@@ -440,6 +632,7 @@ async function openDetail(row: AdminUserRow) {
   detailVisible.value = true
   detailLoading.value = true
   detailTab.value = 'keys'
+  quotaOverview.value = null
   try {
     const { data } = await adminApi.userDetail(row.id)
     detail.value = data
@@ -452,7 +645,94 @@ async function refreshDetail() {
   if (!currentId.value) return
   const { data } = await adminApi.userDetail(currentId.value)
   detail.value = data
+  if (detailTab.value === 'quota') {
+    await loadQuotaOverview()
+  }
   await load()
+}
+
+async function loadQuotaOverview() {
+  if (!currentId.value) return
+  quotaLoading.value = true
+  try {
+    const { data } = await adminApi.quotaManage(currentId.value)
+    quotaOverview.value = data
+  } catch {
+    quotaOverview.value = null
+  } finally {
+    quotaLoading.value = false
+  }
+}
+
+function openResetQuota() {
+  resetMode.value = 'all'
+  resetReason.value = '管理员重置套餐额度'
+  resetVisible.value = true
+}
+
+function openAdjustQuota() {
+  adjustForm.value = {
+    quotaType: 'monthlyCredit',
+    delta: 50,
+    reason: '活动补偿',
+  }
+  adjustVisible.value = true
+}
+
+async function confirmResetQuota() {
+  if (!currentId.value) return
+  if (!resetReason.value.trim()) {
+    toastWarning('请填写操作原因')
+    return
+  }
+  if (resetMode.value === 'partial' && !resetTypes.value.length) {
+    toastWarning('请至少选择一种额度类型')
+    return
+  }
+  quotaSaving.value = true
+  try {
+    await adminApi.resetPlanQuota(currentId.value, {
+      all: resetMode.value === 'all',
+      types: resetMode.value === 'partial' ? resetTypes.value : undefined,
+      reason: resetReason.value.trim(),
+    })
+    toastSuccess('套餐额度已重置')
+    resetVisible.value = false
+    await loadQuotaOverview()
+    await refreshDetail()
+  } finally {
+    quotaSaving.value = false
+  }
+}
+
+async function confirmAdjustQuota() {
+  if (!currentId.value) return
+  if (!adjustForm.value.reason.trim()) {
+    toastWarning('请填写操作原因')
+    return
+  }
+  if (!adjustForm.value.delta) {
+    toastWarning('调整量不能为 0')
+    return
+  }
+  quotaSaving.value = true
+  try {
+    await adminApi.adjustPlanQuota(currentId.value, {
+      adjustments: [
+        {
+          quotaType: adjustForm.value.quotaType,
+          delta: Number(adjustForm.value.delta),
+        },
+      ],
+      reason: adjustForm.value.reason.trim(),
+    })
+    toastSuccess('额度已调整')
+    adjustVisible.value = false
+    await loadQuotaOverview()
+    await refreshDetail()
+  } finally {
+    quotaSaving.value = false
+  }
 }
 
 async function editBalance(row: { id: string; username?: string; balance?: number }) {

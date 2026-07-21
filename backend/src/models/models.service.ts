@@ -18,6 +18,8 @@ export interface CreateModelDto {
   showPrompt?: boolean;
   inputPrice?: number;
   outputPrice?: number;
+  imagePrice?: number;
+  audioPrice?: number;
   price?: number;
   maxTokens?: number;
   enabled?: boolean;
@@ -69,6 +71,8 @@ export class ModelsService {
         showPrompt: true,
         inputPrice: true,
         outputPrice: true,
+        imagePrice: true,
+        audioPrice: true,
         price: true,
         maxTokens: true,
         description: true,
@@ -196,6 +200,8 @@ export class ModelsService {
         showPrompt: dto.showPrompt ?? false,
         inputPrice: dto.inputPrice ?? 0,
         outputPrice: output,
+        imagePrice: dto.imagePrice ?? 0,
+        audioPrice: dto.audioPrice ?? 0,
         price: output,
         maxTokens: dto.maxTokens ?? 4096,
         enabled: dto.enabled ?? true,
@@ -242,6 +248,8 @@ export class ModelsService {
         showPrompt: dto.showPrompt,
         inputPrice: dto.inputPrice,
         outputPrice: output,
+        imagePrice: dto.imagePrice,
+        audioPrice: dto.audioPrice,
         price: output,
         maxTokens: dto.maxTokens,
         enabled: dto.enabled,

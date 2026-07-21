@@ -101,6 +101,11 @@ model User {
   ownedWorkspaces      Workspace[]          @relation("WorkspaceOwner")
   workspaceMemberships WorkspaceMember[]
   workspaceUsages      WorkspaceUsage[]
+  quotaOverrides       UserQuotaOverride[]  @relation("QuotaOverrideUser")
+  quotaOverridesCreated UserQuotaOverride[] @relation("QuotaOverrideCreator")
+  quotaAdjustmentLogs  QuotaAdjustmentLog[] @relation("QuotaLogUser")
+  quotaAdjustmentsAsAdmin QuotaAdjustmentLog[] @relation("QuotaLogAdmin")
+  checkins             UserCheckin[]
 
   @@index([roleCode])
   @@index([levelCode])
@@ -208,6 +213,10 @@ model Model {
   showPrompt    Boolean  @default(false)
   inputPrice    Float    @default(0)
   outputPrice   Float    @default(0)
+  /// 图片单价：USD / 张
+  imagePrice    Float    @default(0)
+  /// 音频单价：USD / 分钟
+  audioPrice    Float    @default(0)
   price         Float    @default(0)
   maxTokens     Int      @default(4096)
   enabled       Boolean  @default(true)
@@ -224,6 +233,7 @@ model Model {
   capabilities ModelCapability?
   systemPrompt ModelSystemPrompt?
   promptVersions ModelPromptVersion[]
+  modelDoc     ModelDoc?
 
   @@index([providerId])
   @@index([failoverGroup])
@@ -526,24 +536,32 @@ model Plan {
   /// 套餐含席位数（Workspace）
   includedSeats   Int      @default(1)
   stripeSeatPriceId String @default("")
-  /// 每周可用小时，0=不限
+  /// 已废弃：小时额度已迁移为 AI Credit（列保留兼容旧数据，始终写 0）
   weeklyHours     Float    @default(0)
-  /// 每日可用小时，0=不限（每天 00:00 重置）
+  /// 已废弃：小时额度已迁移为 AI Credit
   dailyHours      Float    @default(0)
-  /// 每月可用小时，0=不限
+  /// 已废弃：小时额度已迁移为 AI Credit
   monthlyHours    Float    @default(0)
-  /// 每月 Token，0=不限
+  /// 每月 Token（仅统计兼容字段，不再作为主限制）
   monthlyTokens   Int      @default(0)
-  /// 每月 AI Credit（USD），0=不限；用户侧主展示维度
+  /// 每月 AI Credit（USD），0=不限；由 plan_limits 同步
   monthlyCredit   Float    @default(0)
-  /// 每日请求次数，0=不限
+  /// 每日请求次数，0=不限（兼容字段）
   dailyRequests   Int      @default(0)
-  /// 每月请求次数，0=不限
+  /// 每月请求次数，0=不限（兼容字段）
   monthlyRequests Int      @default(0)
-  /// 是否全部模型
+  /// 模型权限：ALL | SPECIFIC | GROUP | PREMIUM
+  modelAccessMode String   @default("SPECIFIC")
+  /// JSON string[]：厂商/分组键（GROUP 模式）
+  modelGroupKeys  String   @default("[]")
+  /// 是否全部模型（兼容；与 modelAccessMode=ALL 同步）
   allowAllModels  Boolean  @default(false)
-  /// 缓存命中是否不扣套餐额度
+  /// 缓存命中是否不扣套餐额度（兼容 cacheBilling=FREE_ON_HIT）
   cacheHitFree    Boolean  @default(true)
+  /// NORMAL | FREE_ON_HIT | DISCOUNT_ON_HIT
+  cacheBilling    String   @default("FREE_ON_HIT")
+  /// 缓存命中折扣 0-1（仅 DISCOUNT_ON_HIT，0.5=半价）
+  cacheDiscount   Float    @default(0.5)
   highlight       Boolean  @default(false)
   badge           String   @default("")
   createdAt       DateTime @default(now())
@@ -553,9 +571,63 @@ model Plan {
   userPlans     UserPlan[]
   planUsageLogs PlanUsageLog[]
   workspaces    Workspace[]
+  quotaItems    PlanQuotaItem[]
+  limits        PlanLimit[]
 
   @@index([planType])
   @@map("plans")
+}
+
+/// 动态套餐额度规则（企业级 AI Gateway limits）
+model PlanLimit {
+  id        String    @id @default(uuid())
+  planId    String
+  /// CREDIT | REQUEST | REQUEST_MINUTE | REQUEST_HOUR | REQUEST_DAY | REQUEST_MONTH | CONCURRENCY | IMAGE | AUDIO_MINUTES | EMBEDDING | MODEL_CALLS
+  limitType String
+  value     Float     @default(0)
+  /// USD | REQUEST | COUNT | MINUTE
+  unit      String    @default("")
+  /// none | once | daily | weekly | monthly | yearly | custom
+  resetType String    @default("monthly")
+  /// 重置说明，如 "1 00:00 UTC" / "00:00 UTC"
+  resetTime String    @default("")
+  startAt   DateTime?
+  endAt     DateTime?
+  enabled   Boolean   @default(true)
+  sortOrder Int       @default(100)
+  /// JSON 扩展
+  meta      String    @default("{}")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([planId, enabled])
+  @@index([planId, limitType])
+  @@map("plan_limits")
+}
+
+/// 套餐额度策略项（兼容旧 API；主数据源为 plan_limits）
+model PlanQuotaItem {
+  id         String   @id @default(uuid())
+  planId     String
+  /// CREDIT | REQUEST_DAILY | REQUEST_MONTHLY | ...
+  quotaType  String
+  enabled    Boolean  @default(false)
+  limitValue Float    @default(0)
+  /// USD | TOKEN | REQUEST
+  unit       String   @default("")
+  /// daily | weekly | monthly | never
+  resetCycle String   @default("monthly")
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, quotaType])
+  @@index([planId])
+  @@map("plan_quota_items")
 }
 
 /// 套餐绑定模型
@@ -883,6 +955,56 @@ model UserQuota {
   @@map("user_quotas")
 }
 
+/// 管理员手动额度覆盖（叠加到套餐限额；不可删历史，过期后失效）
+model UserQuotaOverride {
+  id         String    @id @default(uuid())
+  userId     String
+  /// daily_requests | weekly_hours | monthly_hours | monthly_tokens | monthly_credit | balance | token
+  quotaType  String
+  /// 正数=增加额度，负数=扣减额度
+  amount     Float     @default(0)
+  expireTime DateTime?
+  createdBy  String?
+  reason     String    @default("")
+  /// reset | adjust | gift | compensate
+  source     String    @default("adjust")
+  createdAt  DateTime  @default(now())
+
+  user    User  @relation("QuotaOverrideUser", fields: [userId], references: [id], onDelete: Cascade)
+  creator User? @relation("QuotaOverrideCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([userId, quotaType])
+  @@index([expireTime])
+  @@index([createdAt])
+  @@map("user_quota_overrides")
+}
+
+/// 额度变更审计日志（不可删除）
+model QuotaAdjustmentLog {
+  id          String   @id @default(uuid())
+  userId      String
+  adminId     String?
+  /// reset | adjust | gift | compensate | set_balance
+  type        String
+  /// daily_requests | weekly_hours | monthly_hours | monthly_tokens | monthly_credit | balance | token | multi
+  quotaType   String   @default("")
+  beforeValue String   @default("")
+  afterValue  String   @default("")
+  delta       Float    @default(0)
+  reason      String   @default("")
+  ip          String   @default("")
+  createdAt   DateTime @default(now())
+
+  user  User  @relation("QuotaLogUser", fields: [userId], references: [id], onDelete: Cascade)
+  admin User? @relation("QuotaLogAdmin", fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([adminId])
+  @@index([type])
+  @@index([createdAt])
+  @@map("quota_adjustment_logs")
+}
+
 /// 用户站内通知
 model UserNotification {
   id        String   @id @default(uuid())
@@ -1087,7 +1209,7 @@ model PaymentOrder {
 model BalanceTransaction {
   id            String   @id @default(uuid())
   userId        String
-  /// recharge | consume | refund | gift | adjust
+  /// recharge | consume | refund | gift | adjust | CHECK_IN_REWARD
   type          String
   amount        Float
   beforeBalance Float
@@ -1101,6 +1223,47 @@ model BalanceTransaction {
   @@index([userId])
   @@index([createdAt])
   @@map("balance_transactions")
+}
+
+/// 签到系统配置（单例 id=default）
+model CheckinSettings {
+  id                 String   @id @default("default")
+  enabled            Boolean  @default(false)
+  dailyRewardAmount  Float    @default(0.05)
+  /// 余额达到此值停止签到奖励；0=不限制上限
+  maxBalance         Float    @default(10)
+  /// 仅当余额低于此值允许签到；0=不启用该门槛
+  minBalance         Float    @default(0)
+  continuousEnabled  Boolean  @default(false)
+  /// JSON: [{"day":1,"amount":0.05},{"day":7,"amount":0.5}]
+  continuousRewards  String   @default("[{\"day\":1,\"amount\":0.05},{\"day\":3,\"amount\":0.1},{\"day\":7,\"amount\":0.5},{\"day\":30,\"amount\":2}]")
+  updatedAt          DateTime @updatedAt
+  createdAt          DateTime @default(now())
+
+  @@map("checkin_settings")
+}
+
+/// 用户签到记录（按服务器日历日唯一）
+model UserCheckin {
+  id           String   @id @default(uuid())
+  userId       String
+  /// YYYY-MM-DD（服务器时区 Asia/Shanghai）
+  checkDate    String
+  rewardAmount Float    @default(0)
+  /// 当日连续签到第几天
+  streakDay    Int      @default(1)
+  /// checkin | continuous_bonus | admin_grant
+  source       String   @default("checkin")
+  reason       String   @default("")
+  adminId      String?
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, checkDate])
+  @@index([userId, checkDate])
+  @@index([createdAt])
+  @@map("user_checkins")
 }
 
 /// 支付请求/回调日志
@@ -1287,4 +1450,194 @@ model Agreement {
   @@index([type, status])
   @@index([type, version])
   @@map("agreements")
+}
+
+/// API 开发者文档
+model ApiDoc {
+  id        String   @id @default(uuid())
+  slug      String   @unique
+  title     String
+  content   String   @default("")
+  /// overview | quickstart | authentication | models | api | errors | limits | webhooks | sdk | announce | other
+  category  String   @default("other")
+  sort      Int      @default(0)
+  /// DRAFT | PUBLISHED | ARCHIVED
+  status    String   @default("PUBLISHED")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category, sort])
+  @@index([status])
+  @@map("api_docs")
+}
+
+/// 模型文档扩展（参数 / 示例）
+model ModelDoc {
+  id          String   @id @default(uuid())
+  modelId     String   @unique
+  description String   @default("")
+  parameters  String   @default("")
+  examples    String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@map("model_docs")
+}
+
+/// 全球 AI 模型生态目录（与网关 models 表分离，仅用于发现/对比/时间线）
+model EcosystemModel {
+  id             String    @id @default(uuid())
+  slug           String    @unique
+  name           String
+  modelKey       String    @default("")
+  vendor         String    @default("")
+  version        String    @default("")
+  description    String    @default("")
+  releaseDate    DateTime?
+  contextLength  Int       @default(0)
+  protocol       String    @default("openai_compatible")
+  inputPrice     Float     @default(0)
+  outputPrice    Float     @default(0)
+  imagePrice     Float     @default(0)
+  audioPrice     Float     @default(0)
+  /// JSON string[] 能力标签
+  tags           String    @default("[]")
+  /// JSON capabilities map
+  capabilities   String    @default("{}")
+  /// JSON string[] 适用场景
+  scenarios      String    @default("[]")
+  logoUrl        String    @default("")
+  websiteUrl     String    @default("")
+  /// 可选：关联网关可调用模型 name
+  apiModelName   String    @default("")
+  published      Boolean   @default(true)
+  sortOrder      Int       @default(100)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  scores       ModelScore[]
+  scoreHistory ModelScoreHistory[]
+  timeline     ModelTimelineEvent[]
+
+  @@index([vendor])
+  @@index([published, sortOrder])
+  @@map("ecosystem_models")
+}
+
+/// 公开 Benchmark 定义（仅收录外部来源，平台不自造评分）
+model Benchmark {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  /// 数据来源名称（必填）
+  source      String
+  description String   @default("")
+  /// 测试标准说明
+  standard    String   @default("")
+  /// overall | coding | reasoning | multimodal | value
+  category    String   @default("overall")
+  websiteUrl  String   @default("")
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(100)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  scores ModelScore[]
+
+  @@index([category, enabled])
+  @@map("benchmarks")
+}
+
+/// 模型在某 Benchmark 上的当前得分（带来源与观测时间）
+model ModelScore {
+  id          String   @id @default(uuid())
+  modelId     String
+  benchmarkId String
+  score       Float    @default(0)
+  rank        Int?
+  /// JSON 分项指标
+  metrics     String   @default("{}")
+  sourceName  String   @default("")
+  standard    String   @default("")
+  /// 来源公布/观测时间
+  observedAt  DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  model     EcosystemModel @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  benchmark Benchmark      @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
+
+  @@unique([modelId, benchmarkId])
+  @@index([benchmarkId, rank])
+  @@index([score])
+  @@map("model_scores")
+}
+
+/// 排名/评分/价格历史快照
+model ModelScoreHistory {
+  id          String   @id @default(uuid())
+  modelId     String
+  benchmarkId String   @default("")
+  score       Float?
+  rank        Int?
+  inputPrice  Float?
+  outputPrice Float?
+  sourceName  String   @default("")
+  recordedAt  DateTime @default(now())
+
+  model EcosystemModel @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@index([modelId, recordedAt])
+  @@index([benchmarkId, recordedAt])
+  @@map("model_score_history")
+}
+
+/// 模型发展时间线事件
+model ModelTimelineEvent {
+  id          String   @id @default(uuid())
+  modelId     String?
+  provider    String   @default("")
+  modelName   String   @default("")
+  version     String   @default("")
+  /// RELEASE | UPGRADE | CAPABILITY | PRICE | API_OPEN
+  eventType   String   @default("RELEASE")
+  title       String
+  description String   @default("")
+  eventDate   DateTime
+  sourceUrl   String   @default("")
+  imageUrl    String   @default("")
+  /// JSON 参数变化
+  paramDelta  String   @default("{}")
+  published   Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  model EcosystemModel? @relation(fields: [modelId], references: [id], onDelete: SetNull)
+
+  @@index([eventDate])
+  @@index([eventType, published])
+  @@map("model_timeline")
+}
+
+/// Benchmark / 榜单同步任务
+model SyncTask {
+  id           String    @id @default(uuid())
+  name         String
+  source       String    @default("")
+  /// API | JSON | CSV | MANUAL
+  type         String    @default("MANUAL")
+  /// IDLE | RUNNING | SUCCESS | FAILED
+  status       String    @default("IDLE")
+  /// JSON: url / cron / mapping
+  config       String    @default("{}")
+  lastSyncTime DateTime?
+  lastMessage  String    @default("")
+  enabled      Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([status, enabled])
+  @@map("sync_tasks")
 }

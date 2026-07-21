@@ -114,16 +114,12 @@ export class ProxyService {
       },
     );
     const total = Math.max(0, params.promptTokens + params.completionTokens);
-    const unit =
-      (params.model.inputPrice || 0) * 0.5 +
-      (params.model.outputPrice || params.model.price || 0) * 0.5;
-    const cost =
-      mode === 'BALANCE'
-        ? Math.round(
-            ((total / 1_000_000) * unit * (params.costMultiplier || 1)) *
-              1_000_000,
-          ) / 1_000_000
-        : 0;
+    const cost = this.calcCost(
+      params.promptTokens,
+      params.completionTokens,
+      params.model.inputPrice || 0,
+      params.model.outputPrice || params.model.price || 0,
+    );
 
     await this.chargeAndLog({
       userId: params.user.id,
@@ -134,7 +130,7 @@ export class ProxyService {
       promptTokens: params.promptTokens,
       completionTokens: params.completionTokens,
       totalTokens: total,
-      cost,
+      cost: Math.round(cost * (params.costMultiplier || 1) * 1_000_000) / 1_000_000,
       latencyMs: 0,
       statusCode: 200,
       success: true,
@@ -191,7 +187,7 @@ export class ProxyService {
       body,
     });
 
-    // 缓存命中：可选不扣套餐额度
+    // 缓存命中：按套餐缓存计费策略
     if (cacheLookup.hit && cacheLookup.entry) {
       const planAccess = await this.plans.assertAccess(
         user.id,
@@ -199,8 +195,11 @@ export class ProxyService {
         model.name,
         { skipQuota: true, billingMode, workspaceId: user.workspaceId },
       );
-      // 若套餐未开启 cacheHitFree，仍需完整额度校验
-      if (billingMode === 'PLAN' && !planAccess.cacheHitFree) {
+      const cacheBilling = (planAccess as any).cacheBilling || (planAccess.cacheHitFree ? 'FREE_ON_HIT' : 'NORMAL');
+      const cacheDiscount = Math.min(1, Math.max(0, Number((planAccess as any).cacheDiscount ?? 0.5)));
+      const freeQuota = cacheBilling === 'FREE_ON_HIT';
+      const needQuotaCheck = billingMode === 'PLAN' && cacheBilling !== 'FREE_ON_HIT';
+      if (needQuotaCheck) {
         await this.plans.assertAccess(user.id, model.id, model.name, {
           billingMode,
           workspaceId: user.workspaceId,
@@ -218,12 +217,18 @@ export class ProxyService {
         responseData = { error: { message: 'Invalid cache payload' } };
       }
 
-      // 附加缓存元信息
       responseData.cache_hit = true;
       responseData.saved_tokens = cacheLookup.entry.totalTokens;
       responseData.saved_cost = cacheLookup.entry.unitCost;
 
-      const freeQuota = planAccess.cacheHitFree;
+      const unitCost = Number(cacheLookup.entry.unitCost || 0);
+      const chargeCost =
+        freeQuota
+          ? 0
+          : cacheBilling === 'DISCOUNT_ON_HIT'
+            ? unitCost * cacheDiscount
+            : unitCost;
+
       await this.chargeAndLog({
         userId: user.id,
         apiKeyId: user.apiKeyId,
@@ -233,7 +238,7 @@ export class ProxyService {
         promptTokens: cacheLookup.entry.promptTokens,
         completionTokens: cacheLookup.entry.completionTokens,
         totalTokens: cacheLookup.entry.totalTokens,
-        cost: 0, // 命中不扣余额
+        cost: chargeCost,
         latencyMs,
         statusCode: 200,
         success: true,
@@ -249,6 +254,7 @@ export class ProxyService {
       res.setHeader('X-Cache', 'HIT');
       res.setHeader('X-Cache-Key', cacheLookup.cacheKey.slice(0, 48));
       res.setHeader('X-Cache-Saved-Tokens', String(cacheLookup.entry.totalTokens));
+      res.setHeader('X-Cache-Billing', cacheBilling);
 
       if (stream) {
         // 命中时用 SSE 回放完整内容
@@ -871,17 +877,50 @@ export class ProxyService {
     /** 仅用于匿名分析，不落库原文 */
     messages?: ChatMessage[];
   }) {
-    // 仅余额模式扣余额；套餐模式只记额度
-    if (
-      params.success &&
-      params.cost > 0 &&
-      (params.billingMode || 'BALANCE') === 'BALANCE'
-    ) {
-      await this.prisma.user.update({
-        where: { id: params.userId },
-        data: { balance: { decrement: params.cost } },
-      });
+    let balanceAfter: number | null = null;
+    let chargedFromBalance = 0;
+    let chargedFromCredit = 0;
+
+    if (params.success && params.cost > 0) {
+      const mode = params.billingMode || 'BALANCE';
+      if (mode === 'BALANCE') {
+        const result = await this.debitBalance({
+          userId: params.userId,
+          amount: params.cost,
+          modelName: params.modelName,
+          promptTokens: params.promptTokens,
+          completionTokens: params.completionTokens,
+        });
+        chargedFromBalance = params.cost;
+        balanceAfter = result.afterBalance;
+      } else {
+        const split = await this.splitPlanCreditAndBalance({
+          userId: params.userId,
+          planId: params.planId,
+          cost: params.cost,
+        });
+        chargedFromCredit = split.creditPart;
+        chargedFromBalance = split.balancePart;
+        if (split.balancePart > 0) {
+          const result = await this.debitBalance({
+            userId: params.userId,
+            amount: split.balancePart,
+            modelName: params.modelName,
+            promptTokens: params.promptTokens,
+            completionTokens: params.completionTokens,
+            note: `plan_credit_overflow credit=${split.creditPart.toFixed(6)}`,
+          });
+          balanceAfter = result.afterBalance;
+        } else {
+          const user = await this.prisma.user.findUnique({
+            where: { id: params.userId },
+            select: { balance: true },
+          });
+          balanceAfter = Number(user?.balance || 0);
+        }
+      }
     }
+
     if (params.apiKeyId) {
       await this.apiKeys.touch(params.apiKeyId);
     }
@@ -905,7 +944,6 @@ export class ProxyService {
       stream: params.stream,
     });
 
-    // 套餐用量：成功且未标记跳过（缓存命中免费）
     if (params.success && params.planId && !params.skipPlanUsage) {
       await this.plans.recordUsage({
         userId: params.userId,
@@ -919,7 +957,6 @@ export class ProxyService {
       });
     }
 
-    // 匿名数据分析（用户可 opt-out；失败不阻断主链路）
     if (params.success && params.messages?.length) {
       void this.analytics.collectAnonymous({
         userId: params.userId,
@@ -931,6 +968,158 @@ export class ProxyService {
         stream: params.stream,
       });
     }
+
+    return {
+      balanceAfter,
+      chargedFromBalance,
+      chargedFromCredit,
+    };
+  }
+
+  private async splitPlanCreditAndBalance(params: {
+    userId: string;
+    planId?: string;
+    cost: number;
+  }) {
+    const cost = Math.max(0, Number(params.cost || 0));
+    if (cost <= 0) return { creditPart: 0, balancePart: 0 };
+
+    let creditLimit = 0;
+    let creditEnabled = false;
+    let periodFrom = new Date();
+    periodFrom.setUTCDate(1);
+    periodFrom.setUTCHours(0, 0, 0, 0);
+
+    if (params.planId) {
+      const plan = await this.prisma.plan.findUnique({
+        where: { id: params.planId },
+        include: { quotaItems: true, limits: true },
+      });
+      if (plan) {
+        const limitRow = (plan.limits || []).find(
+          (q) => q.limitType === 'CREDIT' && q.enabled,
+        );
+        if (limitRow) {
+          creditEnabled = true;
+          creditLimit = Math.max(0, Number(limitRow.value || 0));
+          if (limitRow.resetType === 'monthly' || !limitRow.resetType) {
+            const d = Number(String(limitRow.resetTime || '1').match(/\d+/)?.[0] || 1);
+            const now = new Date();
+            periodFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), Math.min(d, 28), 0, 0, 0, 0));
+            if (now < periodFrom) {
+              periodFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, Math.min(d, 28), 0, 0, 0, 0));
+            }
+          } else if (limitRow.startAt) {
+            periodFrom = new Date(limitRow.startAt);
+          }
+        } else {
+          const row = (plan.quotaItems || []).find((q) => q.quotaType === 'CREDIT');
+          if (row?.enabled) {
+            creditEnabled = true;
+            creditLimit = Math.max(0, Number(row.limitValue || 0));
+          } else if (!plan.quotaItems?.length && Number(plan.monthlyCredit || 0) > 0) {
+            creditEnabled = true;
+            creditLimit = Number(plan.monthlyCredit || 0);
+          }
+        }
+      }
+    }
+
+    if (!creditEnabled) {
+      return { creditPart: 0, balancePart: cost };
+    }
+    if (creditLimit <= 0) {
+      return { creditPart: cost, balancePart: 0 };
+    }
+
+    const spent = await this.prisma.usageLog.aggregate({
+      where: {
+        userId: params.userId,
+        success: true,
+        createdAt: { gte: periodFrom },
+      },
+      _sum: { cost: true },
+    });
+    const used = Number(spent._sum.cost || 0);
+    const remainingCredit = Math.max(0, creditLimit - used);
+    const creditPart = Math.min(cost, remainingCredit);
+    const balancePart = Math.max(0, cost - creditPart);
+    return { creditPart, balancePart };
+  }
+
+  private async debitBalance(params: {
+    userId: string;
+    amount: number;
+    modelName: string;
+    promptTokens: number;
+    completionTokens: number;
+    note?: string;
+  }) {
+    const amount = Math.max(0, Number(params.amount || 0));
+    if (amount <= 0) {
+      const u = await this.prisma.user.findUnique({
+        where: { id: params.userId },
+        select: { balance: true },
+      });
+      return { afterBalance: Number(u?.balance || 0) };
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.user.findUnique({
+        where: { id: params.userId },
+        select: { balance: true },
+      });
+      if (!locked) {
+        throw new HttpException(
+          {
+            error: {
+              message: '用户不存在',
+              type: 'invalid_request_error',
+              code: 404,
+            },
+          },
+          HttpStatus.NOT_FOUND,
+        );
+      }
+      const before = Number(locked.balance || 0);
+      if (before + 1e-12 < amount) {
+        throw new HttpException(
+          {
+            error: {
+              message: '余额不足，请充值',
+              type: 'insufficient_quota',
+              code: 402,
+            },
+          },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+      const after = Math.round((before - amount) * 1_000_000) / 1_000_000;
+      await tx.user.update({
+        where: { id: params.userId },
+        data: { balance: after },
+      });
+      await tx.balanceTransaction.create({
+        data: {
+          userId: params.userId,
+          type: 'consume',
+          amount: -amount,
+          beforeBalance: before,
+          afterBalance: after,
+          description: [
+            `模型 ${params.modelName}`,
+            `输入 ${params.promptTokens} Token`,
+            `输出 ${params.completionTokens} Token`,
+            `成本 $${amount.toFixed(6)}`,
+            `余额 $${after.toFixed(6)}`,
+            params.note || '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        },
+      });
+      return { afterBalance: after };
+    });
   }
 
   private writeLog(data: {

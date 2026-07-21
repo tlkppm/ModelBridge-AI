@@ -1,6 +1,17 @@
 <template>
   <div class="space-y-6">
-    <!-- 服务状态公告 -->
+    <section class="rounded-2xl border border-slate-200 bg-white px-5 py-5">
+      <p class="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-400">
+        Control Center
+      </p>
+      <h1 class="mt-1 text-xl font-semibold tracking-tight text-slate-900">
+        欢迎回来，指挥官。
+      </h1>
+      <p class="mt-2 text-sm leading-6 text-slate-500">
+        今天，继续创造属于你的智能未来。
+      </p>
+    </section>
+
     <div
       v-if="alerts.hasAlert"
       class="rounded-2xl border px-4 py-3"
@@ -56,20 +67,21 @@
     <!-- 首次登录引导 -->
     <el-dialog
       v-model="onboardingVisible"
-      title="欢迎使用 ModelBridge AI"
+      title="欢迎回来，指挥官"
       width="520px"
       :close-on-click-modal="false"
     >
+      <p class="mb-3 text-sm text-slate-500">今天，继续创造属于你的智能未来。</p>
       <ol class="space-y-3 text-sm leading-6 text-slate-600">
-        <li>1. 创建 API Key，用于调用 OpenAI 兼容接口</li>
-        <li>2. 在模型市场查看可用模型与价格</li>
-        <li>3. 按需选择/升级套餐</li>
+        <li>1. 创建连接权限（API Key），接入统一模型网关</li>
+        <li>2. 在模型目录查看可用模型与状态</li>
+        <li>3. 按需选择智能算力等级</li>
         <li>4. 阅读 API 文档或打开 Playground 试用</li>
       </ol>
       <template #footer>
         <el-button @click="skipOnboarding">稍后再说</el-button>
         <el-button type="primary" @click="goOnboarding('/api-keys')">创建 API Key</el-button>
-        <el-button @click="goOnboarding('/models')">查看模型</el-button>
+        <el-button @click="goOnboarding('/market')">查看模型</el-button>
       </template>
     </el-dialog>
 

@@ -55,7 +55,7 @@ const props = withDefaults(
   }>(),
   {
     title: '系统当前状态',
-    subtitle: 'Service Health Overview · 实时探测 · 约 30 秒刷新',
+    subtitle: '智能节点健康总览 · 实时探测 · 约 30 秒刷新',
     overall: 'unknown',
     overallLabel: '状态未知',
     summary: () => ({}),

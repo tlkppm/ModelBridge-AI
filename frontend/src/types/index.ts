@@ -111,6 +111,8 @@ export interface ModelItem {
   systemPromptPreview?: string
   inputPrice: number
   outputPrice: number
+  imagePrice?: number
+  audioPrice?: number
   price: number
   maxTokens: number
   description?: string
@@ -177,6 +179,17 @@ export interface DashboardStats {
   requestCount: number
   totalTokens: number
   totalCost: number
+  modelCost?: number
+  creditConsumption?: number
+  totalRevenue?: number
+  profit?: number
+  profitMargin?: number
+  modelCostRanking?: Array<{
+    model: string
+    cost: number
+    tokens: number
+    requests: number
+  }>
   daily: Array<{ date: string; requests: number; tokens: number; cost: number }>
   cache?: CacheStats
 }
@@ -218,6 +231,36 @@ export interface PlanModelRef {
   enabled?: boolean
 }
 
+export interface PlanQuotaItem {
+  id?: string
+  planId?: string
+  quotaType: string
+  enabled: boolean
+  limitValue: number
+  unit?: string
+  resetCycle?: string
+  sortOrder?: number
+  label?: string
+  description?: string
+}
+
+export interface PlanLimitItem {
+  id?: string
+  planId?: string
+  limitType: string
+  value: number
+  unit?: string
+  resetType?: string
+  resetTime?: string
+  startAt?: string | null
+  endAt?: string | null
+  enabled?: boolean
+  sortOrder?: number
+  meta?: string
+  label?: string
+  description?: string
+}
+
 export interface PlanItem {
   id: string
   name: string
@@ -226,25 +269,35 @@ export interface PlanItem {
   yearlyPrice: number
   status: 'ACTIVE' | 'DISABLED'
   displayOrder: number
+  planType?: 'PERSONAL' | 'WORKSPACE'
   dailyHours?: number
-  weeklyHours: number
-  monthlyHours: number
-  monthlyTokens: number
+  weeklyHours?: number
+  monthlyHours?: number
+  monthlyTokens?: number
   monthlyCredit?: number
-  dailyRequests: number
-  monthlyRequests: number
+  dailyRequests?: number
+  monthlyRequests?: number
   allowAllModels: boolean
+  modelAccessMode?: 'ALL' | 'SPECIFIC' | 'GROUP' | 'PREMIUM' | string
+  modelGroupKeys?: string[] | string
   cacheHitFree?: boolean
+  cacheBilling?: 'NORMAL' | 'FREE_ON_HIT' | 'DISCOUNT_ON_HIT' | string
+  cacheDiscount?: number
   highlight: boolean
   badge: string
   models?: Array<{ model: PlanModelRef } | PlanModelRef>
+  limits?: PlanLimitItem[]
+  enabledLimits?: PlanLimitItem[]
+  quotaItems?: PlanQuotaItem[]
+  quotaFeatures?: string[]
+  limitFeatures?: string[]
   _count?: { userPlans: number }
 }
 
 export interface PlanQuotaBar {
   key: string
   title: string
-  kind: 'hours' | 'tokens' | 'requests' | 'credit'
+  kind: 'hours' | 'tokens' | 'requests' | 'credit' | 'minutes'
   used: number
   limit: number | null
   remaining: number | null
@@ -306,15 +359,17 @@ export interface MyPlanStatus {
     monthlyPrice: number
     yearlyPrice: number
     dailyHours?: number
-    weeklyHours: number
-    monthlyHours: number
-    monthlyTokens: number
+    weeklyHours?: number
+    monthlyHours?: number
+    monthlyTokens?: number
     monthlyCredit?: number
-    dailyRequests: number
-    monthlyRequests: number
+    dailyRequests?: number
+    monthlyRequests?: number
     allowAllModels: boolean
     badge: string
     models: PlanModelRef[]
+    quotaItems?: PlanQuotaItem[]
+    quotaFeatures?: string[]
   } | null
   usage?: {
     week: { tokens: number; durationMs: number; requests: number; hours: number; cost?: number }
@@ -329,16 +384,16 @@ export interface MyPlanStatus {
   } | null
   remaining?: {
     dailyHours?: number | null
-    weeklyHours: number | null
-    monthlyHours: number | null
-    monthlyTokens: number | null
+    weeklyHours?: number | null
+    monthlyHours?: number | null
+    monthlyTokens?: number | null
     monthlyCredit?: number | null
-    dailyRequests: number | null
-    monthlyRequests: number | null
+    dailyRequests?: number | null
+    monthlyRequests?: number | null
     dailyHoursLabel?: string
-    weeklyHoursLabel: string
-    monthlyHoursLabel: string
-    monthlyTokensLabel: string
+    weeklyHoursLabel?: string
+    monthlyHoursLabel?: string
+    monthlyTokensLabel?: string
     monthlyTokensUsdLabel?: string
     monthlyCreditLabel?: string
   } | null

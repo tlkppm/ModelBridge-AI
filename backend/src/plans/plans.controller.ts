@@ -26,13 +26,107 @@ import {
   IsUUID,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Role, Status } from '@prisma/client';
 import { PlansService, BillingCycle } from './plans.service';
 import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+
+class LimitItemDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  id?: string;
+
+  @ApiProperty({ example: 'CREDIT' })
+  @IsString()
+  limitType!: string;
+
+  @ApiPropertyOptional({ description: '额度值；0=不限' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  value?: number;
+
+  @ApiPropertyOptional({ example: 'USD' })
+  @IsOptional()
+  @IsString()
+  unit?: string;
+
+  @ApiPropertyOptional({
+    example: 'monthly',
+    description: 'none|once|daily|weekly|monthly|yearly|custom',
+  })
+  @IsOptional()
+  @IsString()
+  resetType?: string;
+
+  @ApiPropertyOptional({ example: '1 00:00 UTC' })
+  @IsOptional()
+  @IsString()
+  resetTime?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  startAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  endAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  sortOrder?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  meta?: string;
+}
+
+class QuotaItemDto {
+  @ApiProperty({ example: 'CREDIT' })
+  @IsString()
+  quotaType!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  limitValue?: number;
+
+  @ApiPropertyOptional({ example: 'USD' })
+  @IsOptional()
+  @IsString()
+  unit?: string;
+
+  @ApiPropertyOptional({ example: 'monthly' })
+  @IsOptional()
+  @IsString()
+  resetCycle?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  sortOrder?: number;
+}
 
 class PlanBodyDto {
   @ApiProperty({ example: 'Pro' })
@@ -146,10 +240,36 @@ class PlanBodyDto {
   @IsBoolean()
   allowAllModels?: boolean;
 
-  @ApiPropertyOptional({ description: '缓存命中不扣套餐额度' })
+  @ApiPropertyOptional({
+    enum: ['ALL', 'SPECIFIC', 'GROUP', 'PREMIUM'],
+    description: '模型权限模式',
+  })
+  @IsOptional()
+  @IsIn(['ALL', 'SPECIFIC', 'GROUP', 'PREMIUM'])
+  modelAccessMode?: string;
+
+  @ApiPropertyOptional({ description: '模型分组键（GROUP 模式）' })
+  @IsOptional()
+  modelGroupKeys?: string[] | string;
+
+  @ApiPropertyOptional({ description: '缓存命中不扣套餐额度（兼容）' })
   @IsOptional()
   @IsBoolean()
   cacheHitFree?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['NORMAL', 'FREE_ON_HIT', 'DISCOUNT_ON_HIT'],
+    description: '缓存计费策略',
+  })
+  @IsOptional()
+  @IsIn(['NORMAL', 'FREE_ON_HIT', 'DISCOUNT_ON_HIT'])
+  cacheBilling?: string;
+
+  @ApiPropertyOptional({ description: '缓存命中折扣 0-1' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  cacheDiscount?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -166,6 +286,20 @@ class PlanBodyDto {
   @IsArray()
   @IsString({ each: true })
   modelIds?: string[];
+
+  @ApiPropertyOptional({ type: [LimitItemDto], description: '动态额度规则' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => LimitItemDto)
+  limits?: LimitItemDto[];
+
+  @ApiPropertyOptional({ type: [QuotaItemDto], description: '兼容旧额度策略项' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => QuotaItemDto)
+  quotaItems?: QuotaItemDto[];
 }
 
 class UpdatePlanDto {
@@ -281,10 +415,30 @@ class UpdatePlanDto {
   @IsBoolean()
   allowAllModels?: boolean;
 
+  @ApiPropertyOptional({ enum: ['ALL', 'SPECIFIC', 'GROUP', 'PREMIUM'] })
+  @IsOptional()
+  @IsIn(['ALL', 'SPECIFIC', 'GROUP', 'PREMIUM'])
+  modelAccessMode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  modelGroupKeys?: string[] | string;
+
   @ApiPropertyOptional({ description: '缓存命中不扣套餐额度' })
   @IsOptional()
   @IsBoolean()
   cacheHitFree?: boolean;
+
+  @ApiPropertyOptional({ enum: ['NORMAL', 'FREE_ON_HIT', 'DISCOUNT_ON_HIT'] })
+  @IsOptional()
+  @IsIn(['NORMAL', 'FREE_ON_HIT', 'DISCOUNT_ON_HIT'])
+  cacheBilling?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  cacheDiscount?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -301,6 +455,20 @@ class UpdatePlanDto {
   @IsArray()
   @IsString({ each: true })
   modelIds?: string[];
+
+  @ApiPropertyOptional({ type: [LimitItemDto], description: '动态额度规则' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => LimitItemDto)
+  limits?: LimitItemDto[];
+
+  @ApiPropertyOptional({ type: [QuotaItemDto], description: '兼容旧额度策略项' })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => QuotaItemDto)
+  quotaItems?: QuotaItemDto[];
 }
 
 class BindModelsDto {
@@ -410,6 +578,15 @@ export class PlansController {
   }
 
   // ---------- 管理端 ----------
+  @ApiBearerAuth()
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @Get('admin/plans/quota-catalog')
+  @ApiOperation({ summary: '额度类型目录、重置周期、模板（企业级 plan_limits）' })
+  quotaCatalog() {
+    return this.plans.listQuotaCatalog();
+  }
+
   @ApiBearerAuth()
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)

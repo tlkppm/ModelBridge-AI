@@ -217,6 +217,27 @@ export const usersApi = {
   deleteMe: () => http.delete('/api/users/me'),
 }
 
+export const checkinApi = {
+  status: () => http.get('/api/checkin/status'),
+  checkin: () => http.post('/api/checkin'),
+  history: (page = 1, pageSize = 30) =>
+    http.get('/api/checkin/history', { params: { page, pageSize } }),
+}
+
+export const checkinAdminApi = {
+  settings: () => http.get('/api/admin/checkin/settings'),
+  updateSettings: (data: Record<string, unknown>) =>
+    http.put('/api/admin/checkin/settings', data),
+  records: (params?: {
+    page?: number
+    pageSize?: number
+    userId?: string
+    username?: string
+  }) => http.get('/api/admin/checkin/records', { params }),
+  grant: (data: { userId: string; amount: number; reason?: string }) =>
+    http.post('/api/admin/checkin/grant', data),
+}
+
 export const apiKeysApi = {
   list: () => http.get<ApiKeyItem[]>('/api/api-keys'),
   create: (
@@ -362,6 +383,110 @@ export const usageApi = {
     }>('/api/usage/stats'),
 }
 
+export const developersApi = {
+  meta: () =>
+    http.get<{
+      product: string
+      baseUrl: string
+      auth: { type: string; header: string; example: string }
+      openaiCompatible: boolean
+      migrationNote: string
+      endpoints: Array<{ method: string; path: string; name: string }>
+      errors: Array<{ status: number; code: string; message: string }>
+      rateLimits: Array<{ plan: string; rpm: number | string }>
+      errorFormat: unknown
+      quickstart: Array<{ step: number; title: string; href: string }>
+    }>('/api/developers/meta'),
+  docs: () =>
+    http.get<
+      Array<{
+        id: string
+        slug: string
+        title: string
+        category: string
+        sort: number
+        status: string
+        updatedAt: string
+      }>
+    >('/api/developers/docs'),
+  doc: (slug: string) =>
+    http.get<{
+      id: string
+      slug: string
+      title: string
+      content: string
+      category: string
+      sort: number
+      status: string
+    }>(`/api/developers/docs/${slug}`),
+  models: () =>
+    http.get<{
+      total: number
+      groups: Array<{
+        key: string
+        label: string
+        items: Array<Record<string, unknown>>
+      }>
+      items: Array<Record<string, unknown>>
+    }>('/api/developers/models'),
+  errors: () =>
+    http.get<{
+      format: unknown
+      items: Array<{ status: number; code: string; message: string }>
+    }>('/api/developers/errors'),
+  myAccess: () =>
+    http.get<{
+      hasPlan: boolean
+      planName: string | null
+      planCode: string | null
+      allowed: Array<{ id: string; name: string; displayName: string }>
+      denied: Array<{ id: string; name: string; displayName: string }>
+      note?: string
+    }>('/api/developers/me/access'),
+  myStats: () =>
+    http.get<{
+      requests: number
+      successCount: number
+      errorCount: number
+      totalTokens: number
+      promptTokens: number
+      completionTokens: number
+      totalCost: number
+      modelRank: Array<{
+        model: string
+        requests: number
+        tokens: number
+        cost: number
+        errors: number
+      }>
+    }>('/api/developers/me/stats'),
+  adminList: () =>
+    http.get<
+      Array<{
+        id: string
+        slug: string
+        title: string
+        content: string
+        category: string
+        sort: number
+        status: string
+        updatedAt: string
+      }>
+    >('/api/admin/api-docs'),
+  adminCreate: (data: Record<string, unknown>) =>
+    http.post('/api/admin/api-docs', data),
+  adminUpdate: (id: string, data: Record<string, unknown>) =>
+    http.patch(`/api/admin/api-docs/${id}`, data),
+  adminRemove: (id: string) => http.delete(`/api/admin/api-docs/${id}`),
+  adminSeed: () => http.post<{ added: number }>('/api/admin/api-docs/seed'),
+  adminGetModelDoc: (modelId: string) =>
+    http.get(`/api/admin/api-docs/models/${modelId}`),
+  adminSaveModelDoc: (
+    modelId: string,
+    data: { description?: string; parameters?: string; examples?: string },
+  ) => http.post(`/api/admin/api-docs/models/${modelId}`, data),
+}
+
 export const adminApi = {
   dashboard: () => http.get<DashboardStats>('/api/admin/dashboard'),
   users: (
@@ -400,6 +525,23 @@ export const adminApi = {
     id: string,
     data: { quotaType?: string; delta?: number; total?: number; frozen?: boolean },
   ) => http.post(`/api/admin/users/${id}/quota`, data),
+  quotaManage: (id: string) => http.get(`/api/admin/users/${id}/quota-manage`),
+  resetPlanQuota: (
+    id: string,
+    data: { all?: boolean; types?: string[]; reason?: string },
+  ) => http.post(`/api/admin/users/${id}/quota-reset`, data),
+  adjustPlanQuota: (
+    id: string,
+    data: {
+      adjustments: Array<{ quotaType: string; delta: number }>
+      reason?: string
+      expireTime?: string
+    },
+  ) => http.post(`/api/admin/users/${id}/quota-adjust`, data),
+  quotaLogs: (id: string, page = 1, pageSize = 50) =>
+    http.get(`/api/admin/users/${id}/quota-logs`, {
+      params: { page, pageSize },
+    }),
   setStatus: (id: string, status: string) =>
     http.patch(`/api/admin/users/${id}/status`, { status }),
   banUser: (id: string, data: { reason?: string; note?: string; hours?: number }) =>
@@ -566,6 +708,41 @@ export const plansApi = {
     } = {},
   ) => http.post(`/api/plans/${id}/checkout`, data),
   adminList: () => http.get<PlanItem[]>('/api/admin/plans'),
+  adminQuotaCatalog: () =>
+    http.get<{
+      catalog: Array<{
+        type: string
+        label: string
+        unit: string
+        defaultResetType?: string
+        defaultResetTime?: string
+        resetCycle?: string
+        description: string
+        sortOrder: number
+      }>
+      resetTypes?: Array<{ value: string; label: string }>
+      modelAccessModes?: Array<{ value: string; label: string }>
+      cacheBillingModes?: Array<{ value: string; label: string }>
+      templates: Array<{
+        id: string
+        name: string
+        description: string
+        monthlyPrice: number
+        yearlyPrice: number
+        badge?: string
+        highlight?: boolean
+        modelAccessMode?: string
+        cacheBilling?: string
+        limits?: Array<{
+          limitType: string
+          enabled: boolean
+          value: number
+          resetType?: string
+          resetTime?: string
+        }>
+        quotas?: Record<string, { enabled: boolean; limitValue: number }>
+      }>
+    }>('/api/admin/plans/quota-catalog'),
   adminCreate: (data: Record<string, unknown>) => http.post<PlanItem>('/api/admin/plans', data),
   adminUpdate: (id: string, data: Record<string, unknown>) =>
     http.patch<PlanItem>(`/api/admin/plans/${id}`, data),
@@ -697,4 +874,141 @@ export const workspaceApi = {
       },
     }),
   adminRestore: (id: string) => http.post(`/api/admin/workspaces/${id}/restore`),
+}
+
+export type EcosystemModelItem = {
+  id: string
+  slug: string
+  name: string
+  modelKey: string
+  vendor: string
+  version: string
+  description: string
+  releaseDate?: string | null
+  contextLength: number
+  protocol: string
+  inputPrice: number
+  outputPrice: number
+  imagePrice?: number
+  audioPrice?: number
+  tags: string[]
+  capabilities: Record<string, boolean>
+  scenarios: string[]
+  logoUrl?: string
+  websiteUrl?: string
+  apiModelName?: string
+  published?: boolean
+  sortOrder?: number
+  globalRank?: number
+  benchmarkScore?: number
+  sourceName?: string
+  standard?: string
+  observedAt?: string
+  scores?: Array<{
+    id: string
+    score: number
+    rank: number | null
+    sourceName: string
+    standard: string
+    observedAt: string
+    benchmark: {
+      id: string
+      code: string
+      name: string
+      source: string
+      category: string
+      standard: string
+    }
+  }>
+  history?: Array<{
+    id: string
+    benchmarkId: string
+    score: number | null
+    rank: number | null
+    inputPrice: number | null
+    outputPrice: number | null
+    sourceName: string
+    recordedAt: string
+  }>
+  timeline?: Array<EcosystemTimelineEvent>
+}
+
+export type EcosystemTimelineEvent = {
+  id: string
+  modelId?: string | null
+  provider: string
+  modelName: string
+  version: string
+  eventType: string
+  title: string
+  description: string
+  eventDate: string
+  sourceUrl: string
+  imageUrl: string
+  paramDelta?: Record<string, unknown>
+  published?: boolean
+}
+
+export const modelIntelApi = {
+  overview: () => http.get('/api/model-intel/overview'),
+  benchmarks: () => http.get('/api/model-intel/benchmarks'),
+  models: (params?: { q?: string; vendor?: string }) =>
+    http.get<EcosystemModelItem[]>('/api/model-intel/models', { params }),
+  model: (slug: string) =>
+    http.get<EcosystemModelItem>(`/api/model-intel/models/${slug}`),
+  ranking: (params?: { category?: string; limit?: number }) =>
+    http.get<{
+      category: string
+      label: string
+      benchmark: Record<string, unknown> | null
+      items: EcosystemModelItem[]
+    }>('/api/model-intel/ranking', { params }),
+  timeline: (params?: { eventType?: string; provider?: string; limit?: number }) =>
+    http.get<{ items: EcosystemTimelineEvent[] }>('/api/model-intel/timeline', {
+      params,
+    }),
+  compare: (slugs: string[]) =>
+    http.get<{ items: EcosystemModelItem[] }>('/api/model-intel/compare', {
+      params: { slugs: slugs.join(',') },
+    }),
+  admin: {
+    seed: () => http.post('/api/admin/model-intel/seed'),
+    syncOpenRouter: (data?: { replace?: boolean; maxModels?: number }) =>
+      http.post('/api/admin/model-intel/sync/openrouter', data || { replace: true }),
+    models: () => http.get<EcosystemModelItem[]>('/api/admin/model-intel/models'),
+    createModel: (data: Record<string, unknown>) =>
+      http.post('/api/admin/model-intel/models', data),
+    updateModel: (id: string, data: Record<string, unknown>) =>
+      http.patch(`/api/admin/model-intel/models/${id}`, data),
+    removeModel: (id: string) => http.delete(`/api/admin/model-intel/models/${id}`),
+    benchmarks: () => http.get('/api/admin/model-intel/benchmarks'),
+    createBenchmark: (data: Record<string, unknown>) =>
+      http.post('/api/admin/model-intel/benchmarks', data),
+    updateBenchmark: (id: string, data: Record<string, unknown>) =>
+      http.patch(`/api/admin/model-intel/benchmarks/${id}`, data),
+    removeBenchmark: (id: string) =>
+      http.delete(`/api/admin/model-intel/benchmarks/${id}`),
+    scores: () => http.get('/api/admin/model-intel/scores'),
+    createScore: (data: Record<string, unknown>) =>
+      http.post('/api/admin/model-intel/scores', data),
+    updateScore: (id: string, data: Record<string, unknown>) =>
+      http.patch(`/api/admin/model-intel/scores/${id}`, data),
+    removeScore: (id: string) => http.delete(`/api/admin/model-intel/scores/${id}`),
+    timeline: () => http.get('/api/admin/model-intel/timeline'),
+    createTimeline: (data: Record<string, unknown>) =>
+      http.post('/api/admin/model-intel/timeline', data),
+    updateTimeline: (id: string, data: Record<string, unknown>) =>
+      http.patch(`/api/admin/model-intel/timeline/${id}`, data),
+    removeTimeline: (id: string) =>
+      http.delete(`/api/admin/model-intel/timeline/${id}`),
+    syncTasks: () => http.get('/api/admin/model-intel/sync-tasks'),
+    createSyncTask: (data: Record<string, unknown>) =>
+      http.post('/api/admin/model-intel/sync-tasks', data),
+    updateSyncTask: (id: string, data: Record<string, unknown>) =>
+      http.patch(`/api/admin/model-intel/sync-tasks/${id}`, data),
+    removeSyncTask: (id: string) =>
+      http.delete(`/api/admin/model-intel/sync-tasks/${id}`),
+    runSyncTask: (id: string, data?: { csvText?: string; json?: unknown }) =>
+      http.post(`/api/admin/model-intel/sync-tasks/${id}/run`, data || {}),
+  },
 }

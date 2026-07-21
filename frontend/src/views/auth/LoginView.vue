@@ -13,21 +13,21 @@
             MB
           </div>
           <div>
-            <div class="text-lg font-semibold">{{ brand.siteName || 'ModelBridge AI' }}</div>
-            <div class="text-sm text-slate-400">AI 模型桥接平台</div>
+            <div class="text-lg font-semibold">{{ brand.siteName || 'ModelBridge' }}</div>
+            <div class="text-sm text-slate-400">连接未来智能世界的基础设施</div>
           </div>
         </div>
         <h1 class="max-w-md text-4xl font-semibold leading-tight tracking-tight">
-          {{ brand.loginTagline || brand.homeTitle || '连接全球 AI 模型服务' }}
+          欢迎回来，指挥官。
         </h1>
         <p class="mt-4 max-w-md text-sm leading-6 text-slate-300">
-          {{ brand.siteDescription || '统一 API 入口 · 智能路由 · 套餐与额度 · 真实健康状态' }}
+          你的智能基础设施正在运行。
         </p>
       </div>
       <div class="relative grid grid-cols-3 gap-3 text-xs text-slate-300">
-        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">OpenAI 兼容</div>
-        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">多渠道故障转移</div>
-        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">企业级安全</div>
+        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">统一连接</div>
+        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">智能调度</div>
+        <div class="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">稳定保障</div>
       </div>
     </div>
 
@@ -42,24 +42,28 @@
             {{
               step === '2fa'
                 ? '两步验证'
-                : `登录 ${brand.siteName || 'ModelBridge AI'}`
+                : '欢迎回来，指挥官。'
             }}
           </h1>
-          <p v-if="step === '2fa'" class="mt-1 text-sm text-slate-500">
-            请输入验证器动态码或备份码
+          <p class="mt-1 text-sm text-slate-500">
+            {{
+              step === '2fa'
+                ? '请输入验证器动态码或备份码'
+                : '你的智能基础设施正在运行。'
+            }}
           </p>
         </div>
 
         <div class="rounded-3xl border border-slate-200/80 bg-white/95 p-8 shadow-xl shadow-indigo-100/60">
           <div class="mb-6 hidden lg:block">
             <h2 class="text-2xl font-semibold text-slate-900">
-              {{ step === '2fa' ? '两步验证' : '欢迎回来' }}
+              {{ step === '2fa' ? '两步验证' : '欢迎回来，指挥官。' }}
             </h2>
             <p class="mt-1 text-sm text-slate-500">
               {{
                 step === '2fa'
                   ? '请输入验证器中的 6 位动态码，或使用备份码'
-                  : '使用邮箱或用户名登录控制台'
+                  : '你的智能基础设施正在运行。'
               }}
             </p>
           </div>
@@ -122,7 +126,7 @@
               :loading="loading"
               native-type="submit"
             >
-              登录
+              进入控制中心
             </el-button>
           </el-form>
 

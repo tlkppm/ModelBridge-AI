@@ -5,16 +5,15 @@
         <h2 class="text-lg font-semibold">工作空间</h2>
         <p class="text-sm text-slate-500">团队协作、席位与用量概览</p>
       </div>
-      <el-button type="primary" @click="createVisible = true">创建工作空间</el-button>
+      <el-button type="primary" @click="createVisible = true">建立智能基地</el-button>
     </div>
 
-    <!-- 当前上下文提示 -->
     <el-alert
       v-if="ws.isPersonal"
       type="info"
       :closable="false"
       show-icon
-      title="当前为个人账户上下文。创建或切换工作空间后可在此管理团队。"
+      title="当前为个人账户上下文。建立智能基地后，可邀请伙伴共同构建。"
     />
 
     <div v-if="!ws.workspaces.length && !pageLoading" class="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center">
@@ -127,7 +126,10 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="createVisible" title="创建工作空间" width="460px" destroy-on-close>
+    <el-dialog v-model="createVisible" title="建立你的智能基地" width="460px" destroy-on-close>
+      <p class="mb-4 text-sm leading-6 text-slate-500">
+        邀请伙伴，共同构建下一代 AI 应用。
+      </p>
       <el-form label-width="80px">
         <el-form-item label="名称" required>
           <el-input v-model="createForm.name" maxlength="64" placeholder="例如：产品研发组" />
@@ -146,7 +148,7 @@
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="creating" @click="onCreate">创建</el-button>
+        <el-button type="primary" :loading="creating" @click="onCreate">建立基地</el-button>
       </template>
     </el-dialog>
   </div>
@@ -256,7 +258,7 @@ async function onCreate() {
       avatar: createForm.avatar.trim() || undefined,
       timezone: createForm.timezone,
     })
-    toastSuccess('工作空间已创建')
+    toastSuccess('智能基地已建立')
     createVisible.value = false
     createForm.name = ''
     createForm.description = ''

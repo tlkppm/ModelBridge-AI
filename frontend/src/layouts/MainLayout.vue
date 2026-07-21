@@ -28,13 +28,21 @@
           <el-icon><FolderOpened /></el-icon>
           <span>项目</span>
         </el-menu-item>
-        <el-menu-item index="/models">
+        <el-menu-item index="/market">
           <el-icon><Cpu /></el-icon>
           <span>模型市场</span>
+        </el-menu-item>
+        <el-menu-item index="/models">
+          <el-icon><DataAnalysis /></el-icon>
+          <span>模型生态</span>
         </el-menu-item>
         <el-menu-item index="/playground">
           <el-icon><ChatDotRound /></el-icon>
           <span>在线测试</span>
+        </el-menu-item>
+        <el-menu-item index="/developers">
+          <el-icon><Document /></el-icon>
+          <span>开发者文档</span>
         </el-menu-item>
         <el-menu-item index="/usage">
           <el-icon><DataLine /></el-icon>
@@ -43,6 +51,10 @@
         <el-menu-item index="/billing">
           <el-icon><Wallet /></el-icon>
           <span>充值账单</span>
+        </el-menu-item>
+        <el-menu-item v-if="checkinEnabled" index="/check-in">
+          <el-icon><Calendar /></el-icon>
+          <span>每日签到</span>
         </el-menu-item>
         <el-menu-item index="/workspace">
           <el-icon><OfficeBuilding /></el-icon>
@@ -89,6 +101,10 @@
             <el-icon><Box /></el-icon>
             <span>模型管理</span>
           </el-menu-item>
+          <el-menu-item index="/admin/model-intel">
+            <el-icon><DataBoard /></el-icon>
+            <span>模型生态</span>
+          </el-menu-item>
           <el-menu-item index="/admin/plans">
             <el-icon><Ticket /></el-icon>
             <span>套餐管理</span>
@@ -117,9 +133,17 @@
             <el-icon><Ticket /></el-icon>
             <span>邀请码</span>
           </el-menu-item>
+          <el-menu-item index="/admin/checkin">
+            <el-icon><Calendar /></el-icon>
+            <span>签到管理</span>
+          </el-menu-item>
           <el-menu-item index="/admin/logs">
             <el-icon><Document /></el-icon>
             <span>全局日志</span>
+          </el-menu-item>
+          <el-menu-item index="/admin/api-docs">
+            <el-icon><Notebook /></el-icon>
+            <span>API 文档</span>
           </el-menu-item>
         </template>
       </el-menu>
@@ -228,7 +252,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { healthApi, notificationsApi } from '@/api'
+import { healthApi, notificationsApi, checkinApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useWorkspaceStore } from '@/stores/workspace'
 
@@ -238,6 +262,7 @@ const auth = useAuthStore()
 const ws = useWorkspaceStore()
 
 const unreadCount = ref(0)
+const checkinEnabled = ref(false)
 const alerts = ref<{
   hasAlert: boolean
   count: number
@@ -288,6 +313,15 @@ async function loadUnread() {
   }
 }
 
+async function loadCheckinEnabled() {
+  try {
+    const { data } = await checkinApi.status()
+    checkinEnabled.value = Boolean(data?.enabled)
+  } catch {
+    checkinEnabled.value = false
+  }
+}
+
 function connectSse() {
   try {
     es = new EventSource('/api/status/stream')
@@ -308,6 +342,7 @@ onMounted(() => {
   ws.loadMine()
   loadAlerts()
   loadUnread()
+  loadCheckinEnabled()
   pollTimer = setInterval(() => {
     loadAlerts()
     loadUnread()

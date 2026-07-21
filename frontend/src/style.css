@@ -18,7 +18,7 @@ body,
 }
 
 body {
-  background: linear-gradient(180deg, #f8fafc 0%, #eef2ff 100%);
+  background: #f8fafc;
 }
 
 /* 不强制 color: inherit，避免盖掉协议/操作链接的主题色 */

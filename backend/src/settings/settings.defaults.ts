@@ -78,6 +78,12 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'billing_cache_multiplier', value: '0', type: 'number', group: 'billing', description: '缓存命中倍率' },
   { key: 'billing_min_charge', value: '0', type: 'number', group: 'billing', description: '最低消费' },
   { key: 'credit_allow_overdraft', value: 'false', type: 'boolean', group: 'billing', description: 'AI Credit 用尽后是否仍允许请求（默认拒绝）' },
+
+  // checkin（展示用；权威配置在 checkin_settings 表）
+  { key: 'checkin_enabled', value: 'false', type: 'boolean', group: 'checkin', description: '签到功能开关（与签到管理页同步）' },
+  { key: 'checkin_daily_reward', value: '0.05', type: 'number', group: 'checkin', description: '每日签到奖励 USD' },
+  { key: 'checkin_max_balance', value: '10', type: 'number', group: 'checkin', description: '签到最大余额上限 USD（0=不限）' },
+  { key: 'checkin_min_balance', value: '0', type: 'number', group: 'checkin', description: '仅余额低于此值可签到（0=不启用）' },
   { key: 'recharge_packages', value: '5,10,50,100', type: 'string', group: 'billing', description: '用户充值档位（美元，逗号分隔）' },
   { key: 'recharge_enabled', value: 'false', type: 'boolean', group: 'billing', description: '充值功能总开关（默认关闭）' },
   { key: 'recharge_agreement_enabled', value: 'false', type: 'boolean', group: 'billing', description: '是否已启用充值协议' },
@@ -157,6 +163,7 @@ export const SETTING_GROUPS = [
   { id: 'health', label: '健康监控' },
   { id: 'plan', label: '套餐' },
   { id: 'billing', label: '计费' },
+  { id: 'checkin', label: '签到系统' },
   { id: 'security', label: '安全' },
   { id: 'mail', label: '邮件' },
   { id: 'notify', label: '通知' },

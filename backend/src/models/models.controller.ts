@@ -77,6 +77,18 @@ class ModelDto {
   @Min(0)
   outputPrice?: number;
 
+  @ApiPropertyOptional({ description: '图片价 $/张' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  imagePrice?: number;
+
+  @ApiPropertyOptional({ description: '音频价 $/分钟' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  audioPrice?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsNumber()

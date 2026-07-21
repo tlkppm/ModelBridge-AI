@@ -498,6 +498,7 @@ export class UsersService {
     if (data.total != null) nextTotal = Math.max(0, data.total);
     else if (data.delta != null) nextTotal = Math.max(0, nextTotal + data.delta);
 
+    const beforeTotal = existing?.total ?? 0;
     const row = await this.prisma.userQuota.upsert({
       where: { userId_quotaType: { userId, quotaType } },
       create: {
@@ -524,6 +525,35 @@ export class UsersService {
         delta: data.delta,
       }),
     );
+
+    try {
+      await this.prisma.quotaAdjustmentLog.create({
+        data: {
+          userId,
+          adminId: actor?.id || null,
+          type: (data.delta || 0) > 0 ? 'gift' : 'adjust',
+          quotaType: quotaType.toLowerCase(),
+          beforeValue: String(beforeTotal),
+          afterValue: String(row.total),
+          delta: row.total - beforeTotal,
+          reason: '管理员调整 UserQuota',
+          ip: actor?.ip || '',
+        },
+      });
+      if (data.delta != null && data.delta !== 0) {
+        await this.prisma.userNotification.create({
+          data: {
+            userId,
+            title: '您的套餐额度已调整。',
+            content: `调整内容：${quotaType} ${data.delta > 0 ? '+' : ''}${data.delta}\n操作原因：管理员调整`,
+            type: 'quota',
+          },
+        });
+      }
+    } catch {
+      // tables may be unavailable during partial deploy
+    }
+
     return row;
   }
 

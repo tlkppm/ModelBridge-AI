@@ -425,10 +425,10 @@ export class IncidentService {
             ? `连续成功 ${consecutiveSuccesses}/${recoverNeed}，观察中`
             : '延迟升高或可用性下降，部分请求可能变慢'),
         userMessage: recovering
-          ? `${params.displayName} 正在恢复，系统持续观察中。`
+          ? `连接正在恢复。${params.displayName} 智能节点重新回归轨道观察中。`
           : params.hasBackup
-            ? `${params.displayName} 当前响应异常，系统正在自动切换备用渠道。`
-            : `${params.displayName} 当前性能下降，响应可能变慢，请稍后重试。`,
+            ? `检测到智能节点波动。${params.displayName} 正在重新稳定连接，系统自动切换备用渠道。`
+            : `检测到智能节点波动。${params.displayName} 响应可能变慢，我们正在重新稳定连接。`,
         impactScope: recovering ? 'few' : 'partial',
         rootCause,
         investigationNotes: recovering
@@ -465,8 +465,8 @@ export class IncidentService {
           params.errorMessage ||
           `连续失败 ${consecutiveFailures} 次，API 连接异常`,
         userMessage: params.hasBackup
-          ? `当前模型服务异常，系统已自动切换备用渠道。详情见状态页。`
-          : `当前模型服务异常，暂时无法调用。我们正在排查，请关注状态页。`,
+          ? `检测到智能节点波动。系统已自动切换备用渠道，我们正在重新稳定连接。`
+          : `检测到智能节点波动。暂时无法调用，我们正在重新稳定连接。`,
         impactScope: consecutiveFailures >= 5 ? 'all' : 'partial',
         rootCause,
         investigationNotes: identified
@@ -579,7 +579,7 @@ export class IncidentService {
         (nextStatus === 'monitoring'
           ? '修复措施已执行，进入恢复观察'
           : nextStatus === 'resolved'
-            ? '服务已恢复正常'
+            ? '连接已恢复。智能重新回归轨道。'
             : nextStatus === 'identified'
               ? '根因已确认，准备修复'
               : '调查中，暂未进入修复阶段');
@@ -835,7 +835,7 @@ export class IncidentService {
         description: full.description
           ? `${full.description}\n\n[恢复] ${note}`
           : note,
-        userMessage: `${full.modelName || row.modelName || '模型'} 已恢复正常。`,
+        userMessage: `连接已恢复。智能重新回归轨道。`,
         rootCause: derived.rootCause,
         investigationNotes: derived.investigationNotes,
         resolutionNotes,

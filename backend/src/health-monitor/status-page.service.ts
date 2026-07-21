@@ -505,11 +505,11 @@ export class StatusPageService {
     ]);
     const overallLabel =
       base.overall === 'operational'
-        ? '所有系统正常'
+        ? '所有智能节点运行稳定。'
         : base.overall === 'degraded'
-          ? '部分服务降级'
+          ? '检测到智能节点波动。我们正在重新稳定连接。'
           : base.overall === 'outage'
-            ? '服务中断'
+            ? '检测到智能节点波动。我们正在重新稳定连接。'
             : '状态未知';
     return {
       ...base,

@@ -120,6 +120,12 @@
         <el-form-item label="输出价 $/1M">
           <el-input-number v-model="form.outputPrice" :min="0" :step="0.01" :precision="4" />
         </el-form-item>
+        <el-form-item label="图片价 $/张">
+          <el-input-number v-model="form.imagePrice" :min="0" :step="0.001" :precision="4" />
+        </el-form-item>
+        <el-form-item label="音频价 $/分钟">
+          <el-input-number v-model="form.audioPrice" :min="0" :step="0.001" :precision="4" />
+        </el-form-item>
         <el-form-item label="Max Tokens">
           <el-input-number v-model="form.maxTokens" :min="1" :step="1024" />
         </el-form-item>
@@ -318,6 +324,8 @@ const form = reactive({
   protocol: 'openai_compatible',
   inputPrice: 0,
   outputPrice: 0,
+  imagePrice: 0,
+  audioPrice: 0,
   maxTokens: 4096,
   enabled: true,
   description: '',
@@ -383,6 +391,8 @@ function resetForm() {
   form.protocol = 'openai_compatible'
   form.inputPrice = 0
   form.outputPrice = 0
+  form.imagePrice = 0
+  form.audioPrice = 0
   form.maxTokens = 4096
   form.enabled = true
   form.description = ''
@@ -403,6 +413,8 @@ function openEdit(row: ModelItem) {
   form.protocol = row.protocol || 'openai_compatible'
   form.inputPrice = row.inputPrice
   form.outputPrice = row.outputPrice || row.price
+  form.imagePrice = Number((row as any).imagePrice || 0)
+  form.audioPrice = Number((row as any).audioPrice || 0)
   form.maxTokens = row.maxTokens
   form.enabled = Boolean(row.enabled)
   form.description = row.description || ''
@@ -568,6 +580,8 @@ async function save() {
       protocol: form.protocol,
       inputPrice: form.inputPrice,
       outputPrice: form.outputPrice,
+      imagePrice: form.imagePrice,
+      audioPrice: form.audioPrice,
       price: form.outputPrice,
       maxTokens: form.maxTokens,
       enabled: form.enabled,

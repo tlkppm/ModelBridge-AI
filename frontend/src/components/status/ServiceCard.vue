@@ -114,9 +114,9 @@ const href = computed(
 
 const statusLabel = computed(() => {
   if (props.label) return props.label
-  if (props.currentStatus === 'HEALTHY') return '正常运行'
-  if (props.currentStatus === 'DEGRADED') return '性能降级'
-  if (props.currentStatus === 'OFFLINE') return '服务不可用'
+  if (props.currentStatus === 'HEALTHY') return '节点稳定'
+  if (props.currentStatus === 'DEGRADED') return '节点波动'
+  if (props.currentStatus === 'OFFLINE') return '连接中断'
   return '未知'
 })
 

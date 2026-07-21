@@ -11,7 +11,14 @@
       <StatCard title="渠道" :value="String(stats.providerCount)" color="emerald" />
       <StatCard title="请求" :value="String(stats.requestCount)" color="amber" />
       <StatCard title="Token" :value="formatNum(stats.totalTokens)" color="indigo" />
-      <StatCard title="费用" :value="`$${stats.totalCost.toFixed(4)}`" color="amber" />
+      <StatCard title="Credit 消耗" :value="`$${(stats.creditConsumption || stats.totalCost).toFixed(4)}`" color="amber" />
+    </div>
+
+    <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <StatCard title="总收入" :value="`$${(stats.totalRevenue || 0).toFixed(2)}`" color="emerald" />
+      <StatCard title="模型成本" :value="`$${(stats.modelCost || stats.totalCost).toFixed(4)}`" color="amber" />
+      <StatCard title="利润" :value="`$${(stats.profit || 0).toFixed(2)}`" color="sky" />
+      <StatCard title="利润率" :value="`${(stats.profitMargin || 0).toFixed(1)}%`" color="indigo" />
     </div>
 
     <!-- 缓存统计 -->
@@ -45,6 +52,22 @@
       </template>
       <div ref="chartRef" class="h-80 w-full"></div>
     </el-card>
+
+    <el-card shadow="never" class="rounded-2xl">
+      <template #header>
+        <div class="font-medium">模型成本排行</div>
+      </template>
+      <el-table :data="stats.modelCostRanking || []" empty-text="暂无数据">
+        <el-table-column prop="model" label="模型" min-width="180" />
+        <el-table-column label="成本" width="120">
+          <template #default="{ row }">${{ Number(row.cost || 0).toFixed(4) }}</template>
+        </el-table-column>
+        <el-table-column label="Token" width="120">
+          <template #default="{ row }">{{ formatNum(Number(row.tokens || 0)) }}</template>
+        </el-table-column>
+        <el-table-column prop="requests" label="请求" width="100" />
+      </el-table>
+    </el-card>
   </div>
 </template>
 
@@ -62,6 +85,12 @@ const stats = reactive<DashboardStats>({
   requestCount: 0,
   totalTokens: 0,
   totalCost: 0,
+  modelCost: 0,
+  creditConsumption: 0,
+  totalRevenue: 0,
+  profit: 0,
+  profitMargin: 0,
+  modelCostRanking: [],
   daily: [],
 })
 

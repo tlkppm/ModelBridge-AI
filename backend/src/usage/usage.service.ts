@@ -64,7 +64,7 @@ export class UsageService {
   }
 
   async adminStats() {
-    const [userCount, modelCount, providerCount, requestCount, agg] =
+    const [userCount, modelCount, providerCount, requestCount, agg, revenueAgg, topModels] =
       await Promise.all([
         this.prisma.user.count(),
         this.prisma.model.count(),
@@ -78,9 +78,20 @@ export class UsageService {
             completionTokens: true,
           },
         }),
+        this.prisma.paymentOrder.aggregate({
+          where: { orderStatus: 'paid' },
+          _sum: { amount: true },
+        }),
+        this.prisma.usageLog.groupBy({
+          by: ['model'],
+          where: { success: true },
+          _sum: { cost: true, totalTokens: true },
+          _count: { _all: true },
+          orderBy: { _sum: { cost: 'desc' } },
+          take: 10,
+        }),
       ]);
 
-    // 近 7 天每日请求
     const since = new Date();
     since.setDate(since.getDate() - 6);
     since.setHours(0, 0, 0, 0);
@@ -106,15 +117,31 @@ export class UsageService {
       }
     }
 
+    const modelCost = Number(agg._sum.cost || 0);
+    const totalRevenue = Number((revenueAgg as any)?._sum?.amount || 0);
+    const profit = totalRevenue - modelCost;
+    const profitMargin = totalRevenue > 0 ? Math.round((profit / totalRevenue) * 10000) / 100 : 0;
+
     return {
       userCount,
       modelCount,
       providerCount,
       requestCount,
       totalTokens: agg._sum.totalTokens || 0,
-      totalCost: agg._sum.cost || 0,
+      totalCost: modelCost,
+      modelCost,
+      creditConsumption: modelCost,
+      totalRevenue,
+      profit,
+      profitMargin,
       promptTokens: agg._sum.promptTokens || 0,
       completionTokens: agg._sum.completionTokens || 0,
+      modelCostRanking: topModels.map((m) => ({
+        model: m.model,
+        cost: Number(m._sum.cost || 0),
+        tokens: Number(m._sum.totalTokens || 0),
+        requests: m._count._all || 0,
+      })),
       daily: Array.from(dayMap.entries()).map(([date, v]) => ({ date, ...v })),
     };
   }

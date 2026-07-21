@@ -101,6 +101,11 @@
           ${{ Number(balance).toFixed(4) }}
         </div>
         <div class="mt-4 text-xs text-slate-400">可用于 API 调用扣费</div>
+        <div class="mt-3">
+          <router-link to="/check-in" class="text-xs text-indigo-600 hover:underline">
+            每日签到补给
+          </router-link>
+        </div>
       </el-card>
 
       <el-card shadow="never" class="rounded-2xl md:col-span-2">
@@ -195,7 +200,7 @@
     <el-card shadow="never" class="rounded-2xl">
       <template #header>
         <div class="flex items-center justify-between">
-          <div class="font-medium">购买套餐</div>
+          <div class="font-medium">选择你的智能算力等级</div>
           <el-button size="small" @click="loadPlans">刷新</el-button>
         </div>
       </template>
@@ -278,7 +283,9 @@
         <div class="font-medium">余额流水</div>
       </template>
       <el-table :data="txs" v-loading="txLoading" empty-text="暂无流水">
-        <el-table-column prop="type" label="类型" width="100" />
+        <el-table-column label="类型" width="120">
+          <template #default="{ row }">{{ txTypeLabel(row.type) }}</template>
+        </el-table-column>
         <el-table-column label="金额" width="100">
           <template #default="{ row }">{{ Number(row.amount).toFixed(4) }}</template>
         </el-table-column>
@@ -343,6 +350,18 @@ const plans = ref<any[]>([])
 
 const balance = computed(() => auth.user?.balance ?? 0)
 
+function txTypeLabel(type?: string) {
+  const map: Record<string, string> = {
+    recharge: '充值',
+    consume: '消费',
+    refund: '退款',
+    gift: '赠送',
+    adjust: '调整',
+    CHECK_IN_REWARD: '签到奖励',
+  }
+  return map[type || ''] || type || '-'
+}
+
 const orders = ref<any[]>([])
 const ordersLoading = ref(false)
 const orderPage = ref(1)
@@ -391,7 +410,7 @@ function isCurrentPlan(planId: string) {
   return Boolean(currentPlanId.value && currentPlanId.value === planId)
 }
 function planBuyLabel(p: { id: string }) {
-  return isCurrentPlan(p.id) ? '当前套餐' : '购买'
+  return isCurrentPlan(p.id) ? '当前等级' : '选择此等级'
 }
 const subscriptionStatusLabel = computed(() => {
   const raw =
@@ -668,7 +687,7 @@ async function buyPlan(p: any) {
     try {
       planBuying.value = p.id
       await plansApi.subscribe(p.id, 'MONTHLY')
-      toastSuccess(`已开通套餐 ${p.name}`)
+      toastSuccess(`已开通算力等级 ${p.name}`)
       await loadSummary()
     } catch (e: any) {
       const msg = e?.response?.data?.message || e?.message || '开通失败'
@@ -688,7 +707,7 @@ async function buyPlan(p: any) {
     const payload = data as any
     if (payload.mock || payload.checkoutUrl?.startsWith('/billing')) {
       await paymentApi.mockComplete(payload.orderId)
-      toastSuccess(`已购买套餐 ${p.name}`)
+      toastSuccess(`已选择算力等级 ${p.name}`)
       await Promise.all([loadOrders(), loadTx(), loadSummary()])
       return
     }

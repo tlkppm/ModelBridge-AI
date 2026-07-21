@@ -25,6 +25,9 @@ import { PaymentsModule } from './payments/payments.module';
 import { WorkspacesModule } from './workspaces/workspaces.module';
 import { CaptchaModule } from './captcha/captcha.module';
 import { AgreementsModule } from './agreements/agreements.module';
+import { DevelopersModule } from './developers/developers.module';
+import { CheckinModule } from './checkin/checkin.module';
+import { ModelIntelModule } from './model-intel/model-intel.module';
 import { HealthController } from './health.controller';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 
@@ -66,6 +69,9 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
     InvitesModule,
     PaymentsModule,
     WorkspacesModule,
+    DevelopersModule,
+    CheckinModule,
+    ModelIntelModule,
   ],
   controllers: [HealthController],
   providers: [

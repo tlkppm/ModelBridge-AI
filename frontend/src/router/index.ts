@@ -42,6 +42,49 @@ const router = createRouter({
       meta: { public: true },
     },
     {
+      path: '/models',
+      component: () => import('@/layouts/ModelIntelLayout.vue'),
+      meta: { public: true },
+      children: [
+        {
+          path: '',
+          name: 'model-intel-home',
+          component: () => import('@/views/model-intel/ModelIntelHomeView.vue'),
+          meta: { public: true, title: 'AI 模型生态中心' },
+        },
+        {
+          path: 'ranking',
+          name: 'model-intel-ranking',
+          component: () => import('@/views/model-intel/ModelRankingView.vue'),
+          meta: { public: true, title: '全球模型排行榜' },
+        },
+        {
+          path: 'timeline',
+          name: 'model-intel-timeline',
+          component: () => import('@/views/model-intel/ModelTimelineView.vue'),
+          meta: { public: true, title: '模型发布时间线' },
+        },
+        {
+          path: 'database',
+          name: 'model-intel-database',
+          component: () => import('@/views/model-intel/ModelDatabaseView.vue'),
+          meta: { public: true, title: '模型数据库' },
+        },
+        {
+          path: 'compare',
+          name: 'model-intel-compare',
+          component: () => import('@/views/model-intel/ModelCompareView.vue'),
+          meta: { public: true, title: '模型能力对比' },
+        },
+        {
+          path: ':model',
+          name: 'model-intel-detail',
+          component: () => import('@/views/model-intel/ModelDetailView.vue'),
+          meta: { public: true, title: '模型详情' },
+        },
+      ],
+    },
+    {
       path: '/login',
       name: 'login',
       component: () => import('@/views/auth/LoginView.vue'),
@@ -71,6 +114,44 @@ const router = createRouter({
       component: () => import('@/views/legal/PrivacyView.vue'),
       meta: { public: true },
     },
+    {
+      path: '/developers',
+      component: () => import('@/layouts/DevelopersLayout.vue'),
+      meta: { public: true },
+      children: [
+        {
+          path: '',
+          name: 'developers',
+          component: () => import('@/views/developers/DevelopersDocView.vue'),
+          props: { slug: 'overview', hero: true },
+          meta: { public: true, title: '开发者中心' },
+        },
+        {
+          path: 'models',
+          name: 'developers-models',
+          component: () => import('@/views/developers/DevelopersModelsView.vue'),
+          meta: { public: true, title: '模型列表' },
+        },
+        {
+          path: 'console',
+          name: 'developers-console',
+          component: () => import('@/views/developers/DevelopersConsoleView.vue'),
+          meta: { auth: true, title: 'Developer Console' },
+        },
+        {
+          path: 'playground',
+          name: 'developers-playground',
+          component: () => import('@/views/developers/DevelopersPlaygroundView.vue'),
+          meta: { auth: true, title: 'API Playground' },
+        },
+        {
+          path: ':slug',
+          name: 'developers-doc',
+          component: () => import('@/views/developers/DevelopersDocView.vue'),
+          meta: { public: true, title: 'API 文档' },
+        },
+      ],
+    },
     // 控制台：path 必填；子路由 /dashboard 等需登录
     {
       path: '/',
@@ -95,10 +176,14 @@ const router = createRouter({
           meta: { title: '项目', auth: true },
         },
         {
-          path: 'models',
-          name: 'models',
+          path: 'market',
+          name: 'market',
           component: () => import('@/views/models/ModelsView.vue'),
           meta: { title: '模型市场', auth: true },
+        },
+        {
+          path: 'models',
+          redirect: '/market',
         },
         {
           path: 'playground',
@@ -117,6 +202,12 @@ const router = createRouter({
           name: 'billing',
           component: () => import('@/views/billing/BillingView.vue'),
           meta: { title: '充值账单', auth: true },
+        },
+        {
+          path: 'check-in',
+          name: 'check-in',
+          component: () => import('@/views/checkin/CheckinView.vue'),
+          meta: { title: '每日签到', auth: true },
         },
         {
           path: 'workspace',
@@ -197,6 +288,12 @@ const router = createRouter({
           meta: { title: '模型管理', auth: true, admin: true },
         },
         {
+          path: 'admin/model-intel',
+          name: 'admin-model-intel',
+          component: () => import('@/views/admin/AdminModelIntel.vue'),
+          meta: { title: '模型生态管理', auth: true, admin: true },
+        },
+        {
           path: 'admin/plans',
           name: 'admin-plans',
           component: () => import('@/views/admin/AdminPlans.vue'),
@@ -239,10 +336,22 @@ const router = createRouter({
           meta: { title: '邀请码管理', auth: true, admin: true },
         },
         {
+          path: 'admin/checkin',
+          name: 'admin-checkin',
+          component: () => import('@/views/admin/AdminCheckin.vue'),
+          meta: { title: '签到管理', auth: true, admin: true },
+        },
+        {
           path: 'admin/logs',
           name: 'admin-logs',
           component: () => import('@/views/admin/AdminLogs.vue'),
           meta: { title: '全局日志', auth: true, admin: true },
+        },
+        {
+          path: 'admin/api-docs',
+          name: 'admin-api-docs',
+          component: () => import('@/views/admin/AdminApiDocs.vue'),
+          meta: { title: 'API 文档', auth: true, admin: true },
         },
       ],
     },

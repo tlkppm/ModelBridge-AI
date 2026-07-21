@@ -8,6 +8,33 @@ import {
 import { Prisma, Status } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  buildLimitFeatures,
+  CACHE_BILLING_MODES,
+  limitsToCompatQuotaItems,
+  limitsToLegacyColumns,
+  MODEL_ACCESS_MODES,
+  nextResetAt,
+  normalizeCacheBilling,
+  normalizeLimitInputs,
+  normalizeModelAccessMode,
+  parseGroupKeys,
+  periodWindow,
+  PLAN_LIMIT_CATALOG,
+  PLAN_LIMIT_TEMPLATES,
+  PLAN_QUOTA_CATALOG,
+  PLAN_QUOTA_TEMPLATES,
+  PLAN_RESET_TYPES,
+  resolveLimitFromRows,
+  resolveQuotaLimit,
+  type CacheBillingMode,
+  type NormalizedPlanLimit,
+  type NormalizedPlanQuota,
+  type PlanLimitInput,
+  type PlanLimitType,
+  type PlanQuotaInput,
+  type PlanQuotaType,
+} from './plan-quota';
 
 export type BillingCycle = 'WEEKLY' | 'MONTHLY' | 'YEARLY';
 
@@ -24,10 +51,14 @@ const planInclude = {
           inputPrice: true,
           outputPrice: true,
           price: true,
+          imagePrice: true,
+          audioPrice: true,
         },
       },
     },
   },
+  quotaItems: { orderBy: { sortOrder: 'asc' as const } },
+  limits: { orderBy: { sortOrder: 'asc' as const } },
   _count: { select: { userPlans: true } },
 } satisfies Prisma.PlanInclude;
 
@@ -39,8 +70,8 @@ export class PlansService {
   ) {}
 
   /** 公开：启用中的套餐 */
-  listPublic() {
-    return this.prisma.plan.findMany({
+  async listPublic() {
+    const rows = await this.prisma.plan.findMany({
       where: { status: Status.ACTIVE },
       orderBy: [{ displayOrder: 'asc' }, { monthlyPrice: 'asc' }],
       include: {
@@ -56,16 +87,32 @@ export class PlansService {
             },
           },
         },
+        quotaItems: { orderBy: { sortOrder: 'asc' } },
+        limits: { orderBy: { sortOrder: 'asc' } },
       },
     });
+    return rows.map((p) => this.decoratePlan(p));
   }
 
   /** 管理端：全部套餐 */
-  listAdmin() {
-    return this.prisma.plan.findMany({
+  async listAdmin() {
+    const rows = await this.prisma.plan.findMany({
       orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
       include: planInclude,
     });
+    return rows.map((p) => this.decoratePlan(p));
+  }
+
+  listQuotaCatalog() {
+    return {
+      catalog: PLAN_LIMIT_CATALOG,
+      quotaCatalog: PLAN_QUOTA_CATALOG,
+      resetTypes: PLAN_RESET_TYPES,
+      modelAccessModes: MODEL_ACCESS_MODES,
+      cacheBillingModes: CACHE_BILLING_MODES,
+      templates: Object.values(PLAN_LIMIT_TEMPLATES),
+      legacyTemplates: Object.values(PLAN_QUOTA_TEMPLATES),
+    };
   }
 
   async getById(id: string) {
@@ -74,7 +121,7 @@ export class PlansService {
       include: planInclude,
     });
     if (!plan) throw new NotFoundException('套餐不存在');
-    return plan;
+    return this.decoratePlan(plan);
   }
 
   async create(data: {
@@ -98,13 +145,37 @@ export class PlansService {
     dailyRequests?: number;
     monthlyRequests?: number;
     allowAllModels?: boolean;
+    modelAccessMode?: string;
+    modelGroupKeys?: string[] | string;
     cacheHitFree?: boolean;
+    cacheBilling?: string;
+    cacheDiscount?: number;
     highlight?: boolean;
     badge?: string;
     modelIds?: string[];
+    quotaItems?: PlanQuotaInput[];
+    limits?: PlanLimitInput[];
   }) {
     const exists = await this.prisma.plan.findUnique({ where: { name: data.name } });
     if (exists) throw new BadRequestException('套餐名称已存在');
+
+    const limits = normalizeLimitInputs(data.limits, {
+      monthlyCredit: data.monthlyCredit,
+      monthlyTokens: 0,
+      dailyRequests: data.dailyRequests,
+      monthlyRequests: data.monthlyRequests,
+      dailyHours: data.dailyHours,
+      weeklyHours: data.weeklyHours,
+      monthlyHours: data.monthlyHours,
+    }, data.quotaItems);
+    const cols = limitsToLegacyColumns(limits);
+    const modelAccessMode = normalizeModelAccessMode(
+      data.modelAccessMode,
+      data.allowAllModels,
+    );
+    const cacheBilling = normalizeCacheBilling(data.cacheBilling, data.cacheHitFree);
+    const cacheDiscount = Math.min(1, Math.max(0, Number(data.cacheDiscount ?? 0.5)));
+    const groupKeys = this.serializeGroupKeys(data.modelGroupKeys);
 
     const plan = await this.prisma.plan.create({
       data: {
@@ -120,19 +191,25 @@ export class PlansService {
         seatPrice: data.seatPrice ?? 0,
         includedSeats: data.includedSeats ?? 1,
         stripeSeatPriceId: data.stripeSeatPriceId || '',
-        dailyHours: data.dailyHours ?? 0,
-        weeklyHours: data.weeklyHours ?? 0,
-        monthlyHours: data.monthlyHours ?? 0,
-        monthlyTokens: data.monthlyTokens ?? 0,
-        monthlyCredit: data.monthlyCredit ?? 0,
-        dailyRequests: data.dailyRequests ?? 0,
-        monthlyRequests: data.monthlyRequests ?? 0,
-        allowAllModels: data.allowAllModels ?? false,
-        cacheHitFree: data.cacheHitFree ?? true,
+        dailyHours: cols.dailyHours,
+        weeklyHours: cols.weeklyHours,
+        monthlyHours: cols.monthlyHours,
+        monthlyTokens: 0,
+        monthlyCredit: cols.monthlyCredit,
+        dailyRequests: cols.dailyRequests,
+        monthlyRequests: cols.monthlyRequests,
+        modelAccessMode,
+        modelGroupKeys: groupKeys,
+        allowAllModels: modelAccessMode === 'ALL',
+        cacheBilling,
+        cacheDiscount,
+        cacheHitFree: cacheBilling === 'FREE_ON_HIT',
         highlight: data.highlight ?? false,
         badge: data.badge || '',
       },
     });
+
+    await this.replaceLimits(plan.id, limits);
 
     if (data.modelIds?.length) {
       await this.setModels(plan.id, data.modelIds);
@@ -163,10 +240,16 @@ export class PlansService {
       dailyRequests: number;
       monthlyRequests: number;
       allowAllModels: boolean;
+      modelAccessMode: string;
+      modelGroupKeys: string[] | string;
       cacheHitFree: boolean;
+      cacheBilling: string;
+      cacheDiscount: number;
       highlight: boolean;
       badge: string;
       modelIds: string[];
+      quotaItems: PlanQuotaInput[];
+      limits: PlanLimitInput[];
     }>,
   ) {
     await this.getById(id);
@@ -178,11 +261,95 @@ export class PlansService {
       if (clash) throw new BadRequestException('套餐名称已存在');
     }
 
-    const { modelIds, ...rest } = data;
-    await this.prisma.plan.update({
-      where: { id },
-      data: rest,
-    });
+    const {
+      modelIds,
+      quotaItems,
+      limits: limitInputs,
+      modelGroupKeys,
+      modelAccessMode,
+      cacheBilling,
+      cacheDiscount,
+      cacheHitFree,
+      allowAllModels,
+      ...rest
+    } = data;
+    const patch: Record<string, unknown> = { ...rest };
+    delete patch.monthlyTokens;
+
+    if (modelAccessMode != null || allowAllModels != null) {
+      const mode = normalizeModelAccessMode(modelAccessMode, allowAllModels);
+      patch.modelAccessMode = mode;
+      patch.allowAllModels = mode === 'ALL';
+    }
+    if (modelGroupKeys != null) {
+      patch.modelGroupKeys = this.serializeGroupKeys(modelGroupKeys);
+    }
+    if (cacheBilling != null || cacheHitFree != null) {
+      const billing = normalizeCacheBilling(cacheBilling, cacheHitFree);
+      patch.cacheBilling = billing;
+      patch.cacheHitFree = billing === 'FREE_ON_HIT';
+    }
+    if (cacheDiscount != null) {
+      patch.cacheDiscount = Math.min(1, Math.max(0, Number(cacheDiscount)));
+    }
+
+    if (limitInputs || quotaItems) {
+      const limits = normalizeLimitInputs(limitInputs, rest as any, quotaItems);
+      const cols = limitsToLegacyColumns(limits);
+      Object.assign(patch, { ...cols, monthlyTokens: 0 });
+      await this.replaceLimits(id, limits);
+    } else if (
+      data.monthlyCredit != null ||
+      data.dailyRequests != null ||
+      data.monthlyRequests != null
+    ) {
+      const current = await this.prisma.plan.findUnique({
+        where: { id },
+        include: { limits: true, quotaItems: true },
+      });
+      const limits = normalizeLimitInputs(
+        (current?.limits || []).map((l) => ({
+          id: l.id,
+          limitType: l.limitType,
+          value: l.value,
+          unit: l.unit,
+          resetType: l.resetType,
+          resetTime: l.resetTime,
+          startAt: l.startAt,
+          endAt: l.endAt,
+          enabled: l.enabled,
+          sortOrder: l.sortOrder,
+          meta: l.meta,
+        })),
+        {
+          monthlyCredit: data.monthlyCredit ?? current?.monthlyCredit,
+          monthlyTokens: 0,
+          dailyRequests: data.dailyRequests ?? current?.dailyRequests,
+          monthlyRequests: data.monthlyRequests ?? current?.monthlyRequests,
+        },
+      );
+      if (data.monthlyCredit != null) {
+        const hit = limits.find((l) => l.limitType === 'CREDIT');
+        if (hit) {
+          hit.value = Number(data.monthlyCredit);
+          hit.enabled = true;
+        } else {
+          limits.push(
+            ...normalizeLimitInputs(null, { monthlyCredit: data.monthlyCredit }),
+          );
+        }
+      }
+      const cols = limitsToLegacyColumns(limits);
+      Object.assign(patch, { ...cols, monthlyTokens: 0 });
+      await this.replaceLimits(id, limits);
+    }
+
+    if (Object.keys(patch).length) {
+      await this.prisma.plan.update({
+        where: { id },
+        data: patch,
+      });
+    }
 
     if (modelIds) {
       await this.setModels(id, modelIds);
@@ -495,20 +662,6 @@ export class PlansService {
     return new Date(d.getFullYear(), d.getMonth() + 1, 1, 0, 0, 0, 0);
   }
 
-  private hoursFromMs(ms: number) {
-    return ms / 3_600_000;
-  }
-
-  private formatHours(h: number) {
-    if (!Number.isFinite(h) || h < 0) return '0分钟';
-    const totalMin = Math.floor(h * 60);
-    const hh = Math.floor(totalMin / 60);
-    const mm = totalMin % 60;
-    if (hh <= 0) return `${mm}分钟`;
-    if (mm === 0) return `${hh}小时`;
-    return `${hh}小时${mm}分钟`;
-  }
-
   private formatTokens(n: number) {
     if (n >= 1_000_000) {
       const v = n / 1_000_000;
@@ -593,6 +746,278 @@ export class PlansService {
     };
   }
 
+  /** 管理员额度覆盖（有效期内叠加到套餐限额） */
+  async getQuotaBonuses(userId: string): Promise<Record<string, number>> {
+    const now = new Date();
+    try {
+      const rows = await this.prisma.userQuotaOverride.findMany({
+        where: {
+          userId,
+          OR: [{ expireTime: null }, { expireTime: { gt: now } }],
+        },
+        select: { quotaType: true, amount: true },
+      });
+      const map: Record<string, number> = {};
+      for (const r of rows) {
+        map[r.quotaType] = (map[r.quotaType] || 0) + Number(r.amount || 0);
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
+  private applyBonus(base: number, bonus: number) {
+    if (base <= 0) {
+      return bonus > 0 ? bonus : 0;
+    }
+    return Math.max(0, base + bonus);
+  }
+
+  private serializeGroupKeys(raw?: string[] | string | null) {
+    if (raw == null) return '[]';
+    if (Array.isArray(raw)) {
+      return JSON.stringify(raw.map((x) => String(x).trim()).filter(Boolean));
+    }
+    const keys = parseGroupKeys(raw);
+    return JSON.stringify(keys);
+  }
+
+  private decoratePlan<T extends Record<string, any>>(plan: T) {
+    const rawLimits = Array.isArray(plan.limits) ? plan.limits : [];
+    const limits =
+      rawLimits.length > 0
+        ? normalizeLimitInputs(
+            rawLimits.map((l: any) => ({
+              id: l.id,
+              limitType: l.limitType,
+              value: l.value,
+              unit: l.unit,
+              resetType: l.resetType,
+              resetTime: l.resetTime,
+              startAt: l.startAt,
+              endAt: l.endAt,
+              enabled: l.enabled,
+              sortOrder: l.sortOrder,
+              meta: l.meta,
+            })),
+          )
+        : normalizeLimitInputs(null, {
+            monthlyCredit: plan.monthlyCredit,
+            dailyRequests: plan.dailyRequests,
+            monthlyRequests: plan.monthlyRequests,
+          }, plan.quotaItems);
+
+    const enabledLimits = limits.filter((l) => l.enabled);
+    const features = buildLimitFeatures(enabledLimits);
+    const quotaItems = limitsToCompatQuotaItems(limits);
+    const modelAccessMode = normalizeModelAccessMode(
+      plan.modelAccessMode,
+      plan.allowAllModels,
+    );
+    const cacheBilling = normalizeCacheBilling(plan.cacheBilling, plan.cacheHitFree);
+    const modelGroupKeys = parseGroupKeys(plan.modelGroupKeys);
+
+    return {
+      ...plan,
+      monthlyTokens: 0,
+      modelAccessMode,
+      modelGroupKeys,
+      cacheBilling,
+      cacheDiscount: Number(plan.cacheDiscount ?? 0.5),
+      cacheHitFree: cacheBilling === 'FREE_ON_HIT',
+      allowAllModels: modelAccessMode === 'ALL',
+      limits: limits.map((l) => ({
+        ...l,
+        startAt: l.startAt?.toISOString?.() ?? l.startAt,
+        endAt: l.endAt?.toISOString?.() ?? l.endAt,
+      })),
+      enabledLimits: enabledLimits.map((l) => ({
+        ...l,
+        startAt: l.startAt?.toISOString?.() ?? l.startAt,
+        endAt: l.endAt?.toISOString?.() ?? l.endAt,
+      })),
+      quotaItems,
+      quotaFeatures: features,
+      limitFeatures: features,
+    };
+  }
+
+  private async replaceLimits(planId: string, limits: NormalizedPlanLimit[]) {
+    const quotas = limitsToCompatQuotaItems(limits);
+    await this.prisma.$transaction([
+      this.prisma.planLimit.deleteMany({ where: { planId } }),
+      ...(limits.length
+        ? [
+            this.prisma.planLimit.createMany({
+              data: limits.map((l) => ({
+                planId,
+                limitType: l.limitType,
+                value: l.value,
+                unit: l.unit,
+                resetType: l.resetType,
+                resetTime: l.resetTime || '',
+                startAt: l.startAt,
+                endAt: l.endAt,
+                enabled: l.enabled,
+                sortOrder: l.sortOrder,
+                meta: l.meta || '{}',
+              })),
+            }),
+          ]
+        : []),
+      this.prisma.planQuotaItem.deleteMany({ where: { planId } }),
+      ...(quotas.length
+        ? [
+            this.prisma.planQuotaItem.createMany({
+              data: quotas.map((q) => ({
+                planId,
+                quotaType: q.quotaType,
+                enabled: q.enabled,
+                limitValue: q.limitValue,
+                unit: q.unit,
+                resetCycle: q.resetCycle,
+                sortOrder: q.sortOrder,
+              })),
+            }),
+          ]
+        : []),
+    ]);
+  }
+
+  private async replaceQuotaItems(planId: string, quotas: NormalizedPlanQuota[]) {
+    const limits = normalizeLimitInputs(
+      null,
+      undefined,
+      quotas.map((q) => ({
+        quotaType: q.quotaType,
+        enabled: q.enabled,
+        limitValue: q.limitValue,
+        unit: q.unit,
+        resetCycle: q.resetCycle,
+        sortOrder: q.sortOrder,
+      })),
+    );
+    await this.replaceLimits(planId, limits);
+  }
+
+  private planLimitRows(plan: {
+    limits?: Array<{ limitType: string; enabled: boolean; value: number }>;
+    quotaItems?: Array<{ quotaType: string; enabled: boolean; limitValue: number }>;
+    monthlyCredit?: number;
+    monthlyTokens?: number;
+    dailyRequests?: number;
+    monthlyRequests?: number;
+  }): Array<{ limitType: string; enabled: boolean; value: number }> {
+    if (plan.limits?.length) {
+      return plan.limits.map((l) => ({
+        limitType: l.limitType,
+        enabled: l.enabled,
+        value: l.value,
+      }));
+    }
+    if (plan.quotaItems?.length) {
+      return normalizeLimitInputs(
+        null,
+        undefined,
+        plan.quotaItems.map((q) => ({
+          quotaType: q.quotaType,
+          enabled: q.enabled,
+          limitValue: q.limitValue,
+        })),
+      ).map((l) => ({
+        limitType: l.limitType,
+        enabled: l.enabled,
+        value: l.value,
+      }));
+    }
+    return normalizeLimitInputs(null, {
+      monthlyCredit: plan.monthlyCredit,
+      dailyRequests: plan.dailyRequests,
+      monthlyRequests: plan.monthlyRequests,
+    }).map((l) => ({
+      limitType: l.limitType,
+      enabled: l.enabled,
+      value: l.value,
+    }));
+  }
+
+  private resolveLimit(
+    plan: {
+      limits?: Array<{ limitType: string; enabled: boolean; value: number }>;
+      quotaItems?: Array<{ quotaType: string; enabled: boolean; limitValue: number }>;
+      monthlyCredit?: number;
+      monthlyTokens?: number;
+      dailyRequests?: number;
+      monthlyRequests?: number;
+    },
+    type: PlanLimitType | PlanQuotaType,
+  ) {
+    if (type === 'TOKEN') return { enabled: false, limit: 0 };
+    const limitType =
+      type === 'REQUEST_DAILY'
+        ? 'REQUEST_DAY'
+        : type === 'REQUEST_MONTHLY'
+          ? 'REQUEST_MONTH'
+          : (type as PlanLimitType);
+
+    const rows = this.planLimitRows(plan);
+    if (rows.length && Array.isArray(plan.limits) && plan.limits.length) {
+      return resolveLimitFromRows(rows, limitType);
+    }
+    if (plan.limits?.length) {
+      return resolveLimitFromRows(rows, limitType);
+    }
+    if (plan.quotaItems?.length) {
+      const qType =
+        limitType === 'REQUEST_DAY'
+          ? 'REQUEST_DAILY'
+          : limitType === 'REQUEST_MONTH'
+            ? 'REQUEST_MONTHLY'
+            : limitType === 'CREDIT'
+              ? 'CREDIT'
+              : null;
+      if (qType) {
+        return resolveQuotaLimit(plan.quotaItems, qType as PlanQuotaType);
+      }
+    }
+    const legacyMap: Partial<Record<PlanLimitType, number | undefined>> = {
+      CREDIT: plan.monthlyCredit,
+      REQUEST_DAY: plan.dailyRequests,
+      REQUEST_MONTH: plan.monthlyRequests,
+    };
+    return resolveLimitFromRows(null, limitType, legacyMap[limitType]);
+  }
+
+  private enabledPlanLimits(plan: any): NormalizedPlanLimit[] {
+    if (Array.isArray(plan.limits) && plan.limits.length) {
+      return normalizeLimitInputs(
+        plan.limits.map((l: any) => ({
+          id: l.id,
+          limitType: l.limitType,
+          value: l.value,
+          unit: l.unit,
+          resetType: l.resetType,
+          resetTime: l.resetTime,
+          startAt: l.startAt,
+          endAt: l.endAt,
+          enabled: l.enabled,
+          sortOrder: l.sortOrder,
+          meta: l.meta,
+        })),
+      ).filter((l) => l.enabled);
+    }
+    return normalizeLimitInputs(
+      null,
+      {
+        monthlyCredit: plan.monthlyCredit,
+        dailyRequests: plan.dailyRequests,
+        monthlyRequests: plan.monthlyRequests,
+      },
+      plan.quotaItems,
+    ).filter((l) => l.enabled);
+  }
+
   /** 本月用户侧 AI 消费（UsageLog.cost，含余额/套餐模式） */
   private async monthSpendUsd(userId: string, from?: Date) {
     const since = from || this.startOfMonth(new Date());
@@ -625,22 +1050,14 @@ export class PlansService {
 
   private buildCreditView(params: {
     monthlyCredit: number;
-    monthlyTokens: number;
-    monthTokensUsed: number;
-    usdPerMillion: number;
     monthSpend: { cost: number; requests: number; avgCost: number };
     topUpBalance: number;
     resetAt: Date;
   }) {
-    let total = Number(params.monthlyCredit || 0);
-    let used = Number(params.monthSpend.cost || 0);
-    let source: 'monthly_credit' | 'token_estimate' | 'topup_only' = 'monthly_credit';
-
-    if (total <= 0 && params.monthlyTokens > 0) {
-      total = this.tokensToUsd(params.monthlyTokens, params.usdPerMillion);
-      used = this.tokensToUsd(params.monthTokensUsed, params.usdPerMillion);
-      source = 'token_estimate';
-    }
+    const total = Number(params.monthlyCredit || 0);
+    const used = Number(params.monthSpend.cost || 0);
+    const source: 'monthly_credit' | 'topup_only' =
+      total > 0 ? 'monthly_credit' : 'topup_only';
 
     const unlimited = total <= 0;
     const remainingPlan = unlimited ? null : Math.max(0, total - used);
@@ -654,9 +1071,8 @@ export class PlansService {
       ? { level: 'healthy' as const, label: '不限额度' }
       : this.creditStatus(remainingRatio);
 
-    const avg = params.monthSpend.avgCost > 0
-      ? params.monthSpend.avgCost
-      : this.tokensToUsd(1500, params.usdPerMillion) || 0.01;
+    const avg =
+      params.monthSpend.avgCost > 0 ? params.monthSpend.avgCost : 0.01;
     const pool =
       (remainingPlan == null ? params.topUpBalance : remainingPlan + params.topUpBalance) || 0;
     const estimatedRequestsLeft =
@@ -682,15 +1098,13 @@ export class PlansService {
       labels: {
         total: unlimited ? '不限' : this.formatUsd(total),
         used: this.formatUsd(used),
-        remaining: unlimited
-          ? '不限'
-          : this.formatUsd(remainingPlan || 0),
+        remaining: unlimited ? '不限' : this.formatUsd(remainingPlan || 0),
         topUp: this.formatUsd(params.topUpBalance),
         pair: unlimited
           ? '不限'
           : `${this.formatUsd(remainingPlan || 0)} / ${this.formatUsd(total)}`,
       },
-      note: 'AI 额度会根据不同模型实际使用量自动扣除（GPT / Claude / Gemini 等按模型成本计价）。',
+      note: '所有模型统一按 AI Credit（美元）计费：GPT / Claude / 图片等按实际成本扣除；Token 仅作统计展示。',
     };
   }
 
@@ -708,259 +1122,183 @@ export class PlansService {
       };
     }
 
-    const plan = active.plan as typeof active.plan & { dailyHours?: number; monthlyCredit?: number };
-    const dailyHoursLimit = Number((plan as { dailyHours?: number }).dailyHours || 0);
-    const monthlyCredit = Number((plan as { monthlyCredit?: number }).monthlyCredit || 0);
+    const plan = active.plan as any;
+    const enabledLimits = this.enabledPlanLimits(plan);
+    const creditLimit = enabledLimits.find((l) => l.limitType === 'CREDIT');
+    const creditCfg = creditLimit
+      ? { enabled: true, limit: Number(creditLimit.value || 0) }
+      : { enabled: false, limit: 0 };
+
     const now = new Date();
-    const [week, month, day, monthSpend, userRow] = await Promise.all([
-      this.aggregateUsage(userId, this.startOfWeek(now)),
+    const creditWindow = creditLimit
+      ? periodWindow(
+          creditLimit.resetType,
+          creditLimit.resetTime,
+          creditLimit.startAt,
+          creditLimit.endAt,
+          now,
+        )
+      : { from: this.startOfMonth(now), to: null, active: true };
+    const spendFrom = creditWindow.from || this.startOfMonth(now);
+
+    const [month, day, monthSpend, userRow, bonuses] = await Promise.all([
       this.aggregateUsage(userId, this.startOfMonth(now)),
       this.aggregateUsage(userId, this.startOfDay(now)),
-      this.monthSpendUsd(userId, this.startOfMonth(now)),
+      this.monthSpendUsd(userId, spendFrom),
       this.prisma.user.findUnique({
         where: { id: userId },
         select: { balance: true },
       }),
+      this.getQuotaBonuses(userId),
     ]);
 
-    const dayHoursUsed = this.hoursFromMs(day.durationMs);
-    const weekHoursUsed = this.hoursFromMs(week.durationMs);
-    const monthHoursUsed = this.hoursFromMs(month.durationMs);
+    const monthlyCredit = creditCfg.enabled
+      ? this.applyBonus(creditCfg.limit, Number(bonuses.monthlyCredit || 0))
+      : 0;
+
     const usdPerMillion = await this.estimateUsdPerMillion(plan);
-
     const resetDaily = this.nextDayReset(now);
-    const resetWeekly = this.nextWeekReset(now);
     const resetMonthly = this.nextMonthReset(now);
+    const creditReset =
+      (creditLimit && nextResetAt(creditLimit.resetType, creditLimit.resetTime, now)) ||
+      resetMonthly;
 
-    const credit = this.buildCreditView({
-      monthlyCredit,
-      monthlyTokens: plan.monthlyTokens,
-      monthTokensUsed: month.tokens,
-      usdPerMillion,
-      monthSpend,
-      topUpBalance: Number(userRow?.balance || 0),
-      resetAt: resetMonthly,
-    });
+    const credit = creditCfg.enabled
+      ? this.buildCreditView({
+          monthlyCredit,
+          monthSpend,
+          topUpBalance: Number(userRow?.balance || 0),
+          resetAt: creditReset,
+        })
+      : null;
 
     const resets = {
       dailyAt: resetDaily.toISOString(),
-      weeklyAt: resetWeekly.toISOString(),
       monthlyAt: resetMonthly.toISOString(),
-      dailyHint: `每天 00:00 重置（下次 ${resetDaily.toLocaleString('zh-CN')}）`,
-      weeklyHint: `每周一 00:00 重置（下次 ${resetWeekly.toLocaleString('zh-CN')}）`,
-      monthlyHint: `每月 1 日 00:00 重置（下次 ${resetMonthly.toLocaleString('zh-CN')}）`,
-      note: 'AI Credit 按月重置；时长/次数额度仍按各自周期清零。',
+      dailyHint: `每天 00:00 UTC 重置（下次 ${resetDaily.toLocaleString('zh-CN')}）`,
+      monthlyHint: `每月 1 日 00:00 UTC 重置（下次 ${resetMonthly.toLocaleString('zh-CN')}）`,
+      note: '仅展示已启用的额度规则。AI Credit 不足时自动使用账户充值余额。Token 仅作统计，不作为套餐限制。',
     };
 
-    const mkHours = (
-      key: string,
-      title: string,
-      usedH: number,
-      limitH: number,
-      resetAt: Date,
-      resetHint: string,
-    ) => {
-      const bar = this.quotaBar(usedH, limitH, limitH <= 0);
-      return {
-        key,
-        title,
-        kind: 'hours' as const,
-        ...bar,
-        usedLabel: this.formatHours(usedH),
-        limitLabel: limitH > 0 ? this.formatHours(limitH) : '不限',
-        remainingLabel:
-          limitH > 0 ? this.formatHours(Math.max(0, limitH - usedH)) : '不限',
-        resetAt: resetAt.toISOString(),
-        resetHint,
-      };
-    };
+    const quotas: any[] = [];
 
-    const mkCount = (
-      key: string,
-      title: string,
-      used: number,
-      limit: number,
-      resetAt: Date,
-      resetHint: string,
-      kind: 'tokens' | 'requests',
-    ) => {
-      const bar = this.quotaBar(used, limit, limit <= 0);
-      const isTokens = kind === 'tokens';
-      return {
-        key,
-        title,
-        kind,
-        ...bar,
-        usedLabel: isTokens ? this.formatTokens(used) : `${used} 次`,
-        limitLabel: limit > 0 ? (isTokens ? this.formatTokens(limit) : `${limit} 次`) : '不限',
-        remainingLabel:
-          limit > 0
-            ? isTokens
-              ? this.formatTokens(Math.max(0, limit - used))
-              : `${Math.max(0, limit - used)} 次`
-            : '不限',
-        usedUsd: isTokens ? this.tokensToUsd(used, usdPerMillion) : null,
-        remainingUsd:
-          isTokens && limit > 0
-            ? this.tokensToUsd(Math.max(0, limit - used), usdPerMillion)
-            : isTokens
-              ? null
-              : null,
-        limitUsd:
-          isTokens && limit > 0
-            ? this.tokensToUsd(limit, usdPerMillion)
-            : null,
-        usedUsdLabel: isTokens ? this.formatUsd(this.tokensToUsd(used, usdPerMillion)) : null,
-        remainingUsdLabel:
-          isTokens && limit > 0
-            ? this.formatUsd(this.tokensToUsd(Math.max(0, limit - used), usdPerMillion))
-            : isTokens
-              ? '不限'
-              : null,
-        limitUsdLabel:
-          isTokens && limit > 0
-            ? this.formatUsd(this.tokensToUsd(limit, usdPerMillion))
-            : isTokens
-              ? '不限'
-              : null,
+    if (credit) {
+      quotas.push({
+        key: 'monthlyCredit',
+        title: 'AI Credit',
+        kind: 'credit' as const,
+        used: credit.used,
+        limit: credit.unlimited ? null : credit.total,
+        remaining: credit.remaining,
+        percent: credit.remainingPercent,
+        usedLabel: credit.labels.used,
+        limitLabel: credit.labels.total,
+        remainingLabel: credit.labels.remaining,
+        usedUsd: credit.used,
+        remainingUsd: credit.remaining,
+        limitUsd: credit.total,
+        usedUsdLabel: credit.labels.used,
+        remainingUsdLabel: credit.labels.remaining,
+        limitUsdLabel: credit.labels.total,
         usdPerMillion,
-        resetAt: resetAt.toISOString(),
-        resetHint,
-      };
-    };
+        resetAt: creditReset.toISOString(),
+        resetHint: credit.unlimited
+          ? '不限'
+          : `下次重置 ${creditReset.toLocaleString('zh-CN')}`,
+        status: credit.status,
+        statusLabel: credit.statusLabel,
+        limitType: 'CREDIT',
+      });
+    }
 
-    const quotas = [
-      mkHours(
-        'dailyHours',
-        '今日可用时长',
-        dayHoursUsed,
-        dailyHoursLimit,
-        resetDaily,
-        resets.dailyHint,
-      ),
-      mkHours(
-        'weeklyHours',
-        '本周可用时长',
-        weekHoursUsed,
-        plan.weeklyHours,
-        resetWeekly,
-        resets.weeklyHint,
-      ),
-      mkHours(
-        'monthlyHours',
-        '本月可用时长',
-        monthHoursUsed,
-        plan.monthlyHours,
-        resetMonthly,
-        resets.monthlyHint,
-      ),
-      mkCount(
-        'monthlyTokens',
-        '本月 Token 额度（内部）',
-        month.tokens,
-        plan.monthlyTokens,
-        resetMonthly,
-        resets.monthlyHint,
-        'tokens',
-      ),
-      // AI Credit 主额度条（用户侧优先展示；percent=剩余占比）
-      ...(credit.unlimited
-        ? []
-        : [
-            {
-              key: 'monthlyCredit',
-              title: 'AI 余额额度',
-              kind: 'credit' as const,
-              used: credit.used,
-              limit: credit.total,
-              remaining: credit.remaining,
-              percent: credit.remainingPercent,
-              usedLabel: credit.labels.used,
-              limitLabel: credit.labels.total,
-              remainingLabel: credit.labels.remaining,
-              usedUsd: credit.used,
-              remainingUsd: credit.remaining,
-              limitUsd: credit.total,
-              usedUsdLabel: credit.labels.used,
-              remainingUsdLabel: credit.labels.remaining,
-              limitUsdLabel: credit.labels.total,
-              usdPerMillion,
-              resetAt: resetMonthly.toISOString(),
-              resetHint: resets.monthlyHint,
-              status: credit.status,
-              statusLabel: credit.statusLabel,
-            },
-          ]),
-      mkCount(
-        'dailyRequests',
-        '今日请求次数',
-        day.requests,
-        plan.dailyRequests,
-        resetDaily,
-        resets.dailyHint,
-        'requests',
-      ),
-      mkCount(
-        'monthlyRequests',
-        '本月请求次数',
-        month.requests,
-        plan.monthlyRequests,
-        resetMonthly,
-        resets.monthlyHint,
-        'requests',
-      ),
-    ];
+    for (const lim of enabledLimits) {
+      if (lim.limitType === 'CREDIT') continue;
+      if (lim.limitType === 'REQUEST_MINUTE' || lim.limitType === 'REQUEST_HOUR' || lim.limitType === 'CONCURRENCY') {
+        continue;
+      }
 
-    // credit 条优先；Token 条在已配置 monthlyCredit 时降级隐藏由前端过滤
+      const win = periodWindow(lim.resetType, lim.resetTime, lim.startAt, lim.endAt, now);
+      if (!win.active) continue;
+      const from = win.from || this.startOfMonth(now);
+      const usedVal = await this.measureLimitUsage(userId, lim.limitType, from, null);
+      const bonusKey =
+        lim.limitType === 'REQUEST_DAY'
+          ? 'dailyRequests'
+          : lim.limitType === 'REQUEST_MONTH' || lim.limitType === 'REQUEST' || lim.limitType === 'MODEL_CALLS'
+            ? 'monthlyRequests'
+            : '';
+      const limitVal = this.applyBonus(
+        Number(lim.value || 0),
+        bonusKey ? Number((bonuses as any)[bonusKey] || 0) : 0,
+      );
+      const next = nextResetAt(lim.resetType, lim.resetTime, now) || resetMonthly;
+      const bar = this.quotaBar(usedVal, limitVal, limitVal <= 0);
+      const unitIsMin = lim.limitType === 'AUDIO_MINUTES';
+      quotas.push({
+        key: lim.id || lim.limitType,
+        title: lim.label,
+        kind: unitIsMin ? 'minutes' : 'requests',
+        ...bar,
+        usedLabel: unitIsMin ? `${usedVal.toFixed(1)} 分钟` : `${Math.floor(usedVal)} 次`,
+        limitLabel:
+          limitVal > 0
+            ? unitIsMin
+              ? `${limitVal} 分钟`
+              : `${Math.floor(limitVal)} 次`
+            : '不限',
+        remainingLabel:
+          limitVal > 0
+            ? unitIsMin
+              ? `${Math.max(0, limitVal - usedVal).toFixed(1)} 分钟`
+              : `${Math.max(0, Math.floor(limitVal - usedVal))} 次`
+            : '不限',
+        usedUsd: null,
+        remainingUsd: null,
+        limitUsd: null,
+        usedUsdLabel: null,
+        remainingUsdLabel: null,
+        limitUsdLabel: null,
+        usdPerMillion,
+        resetAt: next.toISOString(),
+        resetHint: `下次重置 ${next.toLocaleString('zh-CN')}`,
+        limitType: lim.limitType,
+        resetType: lim.resetType,
+        resetTime: lim.resetTime,
+      });
+    }
+
     const quotasOrdered = [
       ...quotas.filter((q) => q.key === 'monthlyCredit'),
-      ...quotas.filter((q) => q.key !== 'monthlyCredit' && q.key !== 'monthlyTokens'),
-      ...quotas.filter((q) => q.key === 'monthlyTokens' && monthlyCredit <= 0),
+      ...quotas.filter((q) => q.key !== 'monthlyCredit'),
     ];
 
+    const reqDay = enabledLimits.find((l) => l.limitType === 'REQUEST_DAY');
+    const reqMonth = enabledLimits.find((l) => l.limitType === 'REQUEST_MONTH');
+
     const remaining = {
-      dailyHours:
-        dailyHoursLimit > 0 ? Math.max(0, dailyHoursLimit - dayHoursUsed) : null,
-      weeklyHours:
-        plan.weeklyHours > 0 ? Math.max(0, plan.weeklyHours - weekHoursUsed) : null,
-      monthlyHours:
-        plan.monthlyHours > 0 ? Math.max(0, plan.monthlyHours - monthHoursUsed) : null,
-      monthlyTokens:
-        plan.monthlyTokens > 0 ? Math.max(0, plan.monthlyTokens - month.tokens) : null,
-      monthlyCredit: credit.remaining,
-      dailyRequests:
-        plan.dailyRequests > 0 ? Math.max(0, plan.dailyRequests - day.requests) : null,
-      monthlyRequests:
-        plan.monthlyRequests > 0
-          ? Math.max(0, plan.monthlyRequests - month.requests)
-          : null,
-      dailyHoursLabel:
-        dailyHoursLimit > 0
-          ? this.formatHours(Math.max(0, dailyHoursLimit - dayHoursUsed))
-          : '不限',
-      weeklyHoursLabel:
-        plan.weeklyHours > 0
-          ? this.formatHours(Math.max(0, plan.weeklyHours - weekHoursUsed))
-          : '不限',
-      monthlyHoursLabel:
-        plan.monthlyHours > 0
-          ? this.formatHours(Math.max(0, plan.monthlyHours - monthHoursUsed))
-          : '不限',
-      monthlyTokensLabel:
-        plan.monthlyTokens > 0
-          ? this.formatTokens(Math.max(0, plan.monthlyTokens - month.tokens))
-          : '不限',
-      monthlyTokensUsdLabel:
-        plan.monthlyTokens > 0
-          ? this.formatUsd(
-              this.tokensToUsd(
-                Math.max(0, plan.monthlyTokens - month.tokens),
-                usdPerMillion,
-              ),
+      monthlyTokens: undefined,
+      monthlyCredit: creditCfg.enabled ? credit?.remaining ?? null : undefined,
+      dailyRequests: reqDay
+        ? reqDay.value > 0
+          ? Math.max(0, this.applyBonus(reqDay.value, Number(bonuses.dailyRequests || 0)) - day.requests)
+          : null
+        : undefined,
+      monthlyRequests: reqMonth
+        ? reqMonth.value > 0
+          ? Math.max(
+              0,
+              this.applyBonus(reqMonth.value, Number(bonuses.monthlyRequests || 0)) - month.requests,
             )
-          : '不限',
-      monthlyCreditLabel: credit.labels.remaining,
+          : null
+        : undefined,
+      monthlyCreditLabel: creditCfg.enabled ? credit?.labels.remaining : undefined,
+      tokenStats: {
+        monthTokens: month.tokens,
+        note: 'Token 仅统计展示，不作为套餐限制',
+      },
     };
+
+    const decoratedPlan = this.decoratePlan(plan);
 
     return {
       hasPlan: true,
@@ -977,21 +1315,25 @@ export class PlansService {
         description: plan.description,
         monthlyPrice: plan.monthlyPrice,
         yearlyPrice: plan.yearlyPrice,
-        dailyHours: dailyHoursLimit,
-        weeklyHours: plan.weeklyHours,
-        monthlyHours: plan.monthlyHours,
-        monthlyTokens: plan.monthlyTokens,
-        monthlyCredit,
-        dailyRequests: plan.dailyRequests,
-        monthlyRequests: plan.monthlyRequests,
-        allowAllModels: plan.allowAllModels,
+        monthlyTokens: undefined,
+        monthlyCredit: creditCfg.enabled ? monthlyCredit : undefined,
+        dailyRequests: reqDay ? reqDay.value : undefined,
+        monthlyRequests: reqMonth ? reqMonth.value : undefined,
+        allowAllModels: decoratedPlan.allowAllModels,
+        modelAccessMode: decoratedPlan.modelAccessMode,
+        modelGroupKeys: decoratedPlan.modelGroupKeys,
+        cacheBilling: decoratedPlan.cacheBilling,
+        cacheDiscount: decoratedPlan.cacheDiscount,
+        cacheHitFree: decoratedPlan.cacheHitFree,
         badge: plan.badge,
-        models: plan.models.map((m) => m.model),
+        models: plan.models.map((m: any) => m.model),
+        limits: decoratedPlan.enabledLimits,
+        quotaItems: decoratedPlan.quotaItems,
+        quotaFeatures: decoratedPlan.quotaFeatures,
       },
       usage: {
-        week: { ...week, hours: weekHoursUsed },
-        month: { ...month, hours: monthHoursUsed, cost: monthSpend.cost },
-        day: { ...day, hours: dayHoursUsed },
+        month: { ...month, cost: monthSpend.cost },
+        day,
       },
       remaining,
       quotas: quotasOrdered,
@@ -999,7 +1341,7 @@ export class PlansService {
       resets,
       estimate: {
         usdPerMillion,
-        note: '费用按模型 input/output 单价（USD / 1M Tokens）计算；用户仅见消费金额',
+        note: '费用按模型 input/output（USD/1M Tokens）及图片/音频单价计算；先扣套餐 AI Credit，不足部分扣充值余额',
       },
     };
   }
@@ -1020,10 +1362,9 @@ export class PlansService {
 
   /**
    * API 调用前：按 billingMode 校验
-   * - BALANCE：不校验套餐，走余额（个人 balance；workspace Key 仍可用余额模式但推荐 PLAN）
-   * - PLAN：模型权限 + 额度
-   * - workspaceId：走工作空间套餐与 WorkspaceUsage，与个人隔离
-   * skipQuota=true 时仅校验模型权限（缓存命中且 cacheHitFree 用）
+   * - BALANCE：不校验套餐
+   * - PLAN：模型权限 + 动态 plan_limits（不含 Token 限制）
+   * - skipQuota=true 时仅校验模型权限（缓存命中）
    */
   async assertAccess(
     userId: string,
@@ -1039,164 +1380,371 @@ export class PlansService {
       options?.billingMode === 'PLAN' ? 'PLAN' : 'BALANCE';
     const workspaceId = options?.workspaceId?.trim() || '';
 
-    // 余额模式：无需套餐
     if (billingMode === 'BALANCE') {
       return {
         userPlanId: undefined as string | undefined,
         planId: undefined as string | undefined,
         planName: '',
         cacheHitFree: false,
+        cacheBilling: 'NORMAL' as CacheBillingMode,
+        cacheDiscount: 1,
         billingMode: 'BALANCE' as const,
         workspaceId: workspaceId || undefined,
       };
     }
 
-    // ── Workspace 套餐路径 ──
     if (workspaceId) {
       const ws = await this.prisma.workspace.findFirst({
         where: { id: workspaceId, softDeletedAt: null },
         include: {
           plan: {
             include: {
-              models: { include: { model: { select: { id: true, name: true } } } },
+              models: {
+                include: {
+                  model: {
+                    select: {
+                      id: true,
+                      name: true,
+                      brand: true,
+                      inputPrice: true,
+                      outputPrice: true,
+                    },
+                  },
+                },
+              },
+              quotaItems: true,
+              limits: true,
             },
           },
         },
       });
-      if (!ws) {
-        this.deny('工作空间不存在或已删除');
-      }
-      if (!ws.planId || !ws.plan) {
-        this.deny('工作空间未绑定套餐，请联系管理员');
-      }
-      const plan = ws.plan;
-      if (plan.status !== Status.ACTIVE) {
-        this.deny('工作空间套餐已禁用');
-      }
-      if (!plan.allowAllModels) {
-        const ok = plan.models.some(
-          (m) => m.modelId === modelId || m.model?.name === modelName,
-        );
-        if (!ok) {
-          this.deny('工作空间套餐不支持该模型');
-        }
-      }
+      if (!ws) this.deny('工作空间不存在或已删除');
+      if (!ws.planId || !ws.plan) this.deny('工作空间未绑定套餐，请联系管理员');
+      const plan = ws.plan as any;
+      if (plan.status !== Status.ACTIVE) this.deny('工作空间套餐已禁用');
+
+      await this.assertModelAllowed(plan, modelId, modelName);
+
       if (!options?.skipQuota) {
-        const sinceMonth = this.startOfMonth(new Date());
-        const sinceDay = this.startOfDay(new Date());
-        const [monthAgg, dayAgg] = await Promise.all([
-          this.prisma.workspaceUsage.aggregate({
-            where: { workspaceId, createdAt: { gte: sinceMonth } },
-            _sum: { tokens: true, requests: true, cost: true },
-          }),
-          this.prisma.workspaceUsage.aggregate({
-            where: { workspaceId, createdAt: { gte: sinceDay } },
-            _sum: { tokens: true, requests: true },
-          }),
-        ]);
-        const monthTokens = monthAgg._sum?.tokens || 0;
-        const monthRequests = monthAgg._sum?.requests || 0;
-        const dayRequests = dayAgg._sum?.requests || 0;
-        if (plan.monthlyTokens > 0 && monthTokens >= plan.monthlyTokens) {
-          this.deny('工作空间月 Token 额度已用尽');
-        }
-        const monthlyCredit = Number((plan as { monthlyCredit?: number }).monthlyCredit || 0);
-        if (monthlyCredit > 0) {
-          const usedCost = Number(monthAgg._sum?.cost || 0);
-          if (usedCost >= monthlyCredit) {
-            const soft = this.settings.getBool('credit_allow_overdraft', false);
-            if (!soft) {
-              this.deny('AI额度不足，请升级套餐。');
-            }
-          }
-        }
-        if (plan.dailyRequests > 0 && dayRequests >= plan.dailyRequests) {
-          this.deny('工作空间日请求额度已用尽');
-        }
-        if (plan.monthlyRequests > 0 && monthRequests >= plan.monthlyRequests) {
-          this.deny('工作空间月请求额度已用尽');
-        }
+        await this.enforceEnabledLimits({
+          userId,
+          plan,
+          modelId,
+          modelName,
+          workspaceId,
+          scopeLabel: '工作空间',
+        });
       }
+
+      const cacheBilling = normalizeCacheBilling(plan.cacheBilling, plan.cacheHitFree);
+      const creditCfg = this.resolveLimit(plan, 'CREDIT');
       return {
         userPlanId: undefined as string | undefined,
         planId: plan.id,
         planName: plan.name,
-        cacheHitFree: plan.cacheHitFree !== false,
+        cacheHitFree: cacheBilling === 'FREE_ON_HIT',
+        cacheBilling,
+        cacheDiscount: Number(plan.cacheDiscount ?? 0.5),
         billingMode: 'PLAN' as const,
         workspaceId,
+        creditEnabled: creditCfg.enabled,
+        creditLimit: creditCfg.limit,
       };
     }
 
-    // ── 个人套餐路径 ──
     const active = await this.getActiveUserPlan(userId);
     if (!active) {
       this.deny('当前 Key 使用套餐计费，但未订阅套餐。请订阅套餐或改用余额计费 Key。');
     }
 
-    const plan = active.plan as typeof active.plan & {
-      dailyHours?: number;
-      cacheHitFree?: boolean;
-    };
+    const plan = active.plan as any;
     if (plan.status !== Status.ACTIVE) {
       this.deny('Your plan is disabled');
     }
 
-    if (!plan.allowAllModels) {
-      const ok = plan.models.some(
-        (m) => m.modelId === modelId || m.model?.name === modelName,
-      );
-      if (!ok) {
-        this.deny('Your plan does not support this model');
-      }
-    }
+    await this.assertModelAllowed(plan, modelId, modelName);
 
     if (!options?.skipQuota) {
-      const now = new Date();
-      const [week, month, day] = await Promise.all([
-        this.aggregateUsage(userId, this.startOfWeek(now)),
-        this.aggregateUsage(userId, this.startOfMonth(now)),
-        this.aggregateUsage(userId, this.startOfDay(now)),
-      ]);
-
-      const dailyHoursLimit = Number(plan.dailyHours || 0);
-      if (dailyHoursLimit > 0 && this.hoursFromMs(day.durationMs) >= dailyHoursLimit) {
-        this.deny('Daily hour quota exceeded');
-      }
-      if (plan.weeklyHours > 0 && this.hoursFromMs(week.durationMs) >= plan.weeklyHours) {
-        this.deny('Weekly hour quota exceeded');
-      }
-      if (plan.monthlyHours > 0 && this.hoursFromMs(month.durationMs) >= plan.monthlyHours) {
-        this.deny('Monthly hour quota exceeded');
-      }
-      if (plan.monthlyTokens > 0 && month.tokens >= plan.monthlyTokens) {
-        this.deny('Monthly token quota exceeded');
-      }
-      const monthlyCredit = Number((plan as { monthlyCredit?: number }).monthlyCredit || 0);
-      if (monthlyCredit > 0) {
-        const spend = await this.monthSpendUsd(userId, this.startOfMonth(now));
-        if (spend.cost >= monthlyCredit) {
-          const soft = this.settings.getBool('credit_allow_overdraft', false);
-          if (!soft) {
-            this.deny('AI额度不足，请升级套餐。');
-          }
-        }
-      }
-      if (plan.dailyRequests > 0 && day.requests >= plan.dailyRequests) {
-        this.deny('Daily request quota exceeded');
-      }
-      if (plan.monthlyRequests > 0 && month.requests >= plan.monthlyRequests) {
-        this.deny('Monthly request quota exceeded');
-      }
+      await this.enforceEnabledLimits({
+        userId,
+        plan,
+        modelId,
+        modelName,
+        workspaceId: null,
+        scopeLabel: '',
+      });
     }
 
+    const cacheBilling = normalizeCacheBilling(plan.cacheBilling, plan.cacheHitFree);
+    const creditCfg = this.resolveLimit(plan, 'CREDIT');
     return {
       userPlanId: active.id,
       planId: plan.id,
       planName: plan.name,
-      cacheHitFree: plan.cacheHitFree !== false,
+      cacheHitFree: cacheBilling === 'FREE_ON_HIT',
+      cacheBilling,
+      cacheDiscount: Number(plan.cacheDiscount ?? 0.5),
       billingMode: 'PLAN' as const,
       workspaceId: undefined as string | undefined,
+      creditEnabled: creditCfg.enabled,
+      creditLimit: creditCfg.limit,
     };
+  }
+
+  private async assertModelAllowed(plan: any, modelId: string, modelName: string) {
+    const mode = normalizeModelAccessMode(plan.modelAccessMode, plan.allowAllModels);
+    if (mode === 'ALL') return;
+
+    if (mode === 'SPECIFIC') {
+      const ok = (plan.models || []).some(
+        (m: any) => m.modelId === modelId || m.model?.name === modelName || m.model?.id === modelId,
+      );
+      if (!ok) this.deny('当前套餐不支持该模型');
+      return;
+    }
+
+    const model = await this.prisma.model.findFirst({
+      where: { OR: [{ id: modelId }, { name: modelName }] },
+      select: {
+        id: true,
+        name: true,
+        brand: true,
+        inputPrice: true,
+        outputPrice: true,
+        imagePrice: true,
+        audioPrice: true,
+        price: true,
+      },
+    });
+    if (!model) this.deny('模型不存在');
+
+    if (mode === 'GROUP') {
+      const keys = parseGroupKeys(plan.modelGroupKeys);
+      const brand = String(model.brand || '').toLowerCase();
+      const name = String(model.name || '').toLowerCase();
+      const ok =
+        keys.length > 0 &&
+        keys.some((k) => brand === k || brand.includes(k) || name.startsWith(k) || name.includes(`/${k}`));
+      if (!ok) this.deny('当前套餐模型分组不包含该模型');
+      return;
+    }
+
+    if (mode === 'PREMIUM') {
+      const bound = (plan.models || []).some(
+        (m: any) => m.modelId === modelId || m.model?.name === modelName,
+      );
+      if (bound) return;
+      const unit = Number(model.inputPrice || 0) + Number(model.outputPrice || 0);
+      const legacy = Number(model.price || 0);
+      const premium = unit >= 1 || legacy >= 1 || Number(model.imagePrice || 0) > 0;
+      if (!premium) this.deny('当前套餐仅开放高级模型组');
+    }
+  }
+
+  private async enforceEnabledLimits(params: {
+    userId: string;
+    plan: any;
+    modelId: string;
+    modelName: string;
+    workspaceId?: string | null;
+    scopeLabel: string;
+  }) {
+    const limits = this.enabledPlanLimits(params.plan);
+    const now = new Date();
+    const bonuses = await this.getQuotaBonuses(params.userId);
+
+    for (const lim of limits) {
+      if (!lim.enabled) continue;
+      const win = periodWindow(lim.resetType, lim.resetTime, lim.startAt, lim.endAt, now);
+      if (!win.active) {
+        if (lim.resetType === 'custom' || lim.resetType === 'once') {
+          const head = params.scopeLabel ? `${params.scopeLabel}` : '';
+          this.deny(`${head}${lim.label}不在有效期内`);
+        }
+        continue;
+      }
+
+      const value = Number(lim.value || 0);
+      if (value <= 0) continue;
+
+      if (lim.limitType === 'CREDIT') {
+        const from = win.from || this.startOfMonth(now);
+        const used = params.workspaceId
+          ? Number(
+              (
+                await this.prisma.workspaceUsage.aggregate({
+                  where: { workspaceId: params.workspaceId, createdAt: { gte: from } },
+                  _sum: { cost: true },
+                })
+              )._sum?.cost || 0,
+            )
+          : (await this.monthSpendUsd(params.userId, from)).cost;
+        const limit = this.applyBonus(value, Number(bonuses.monthlyCredit || 0));
+        if (used >= limit) {
+          const soft = this.settings.getBool('credit_allow_overdraft', false);
+          const owner = await this.prisma.user.findUnique({
+            where: { id: params.userId },
+            select: { balance: true },
+          });
+          if (!soft && Number(owner?.balance || 0) <= 0) {
+            this.deny('AI Credit 已用尽且账户余额不足，请充值或升级套餐。');
+          }
+        }
+        continue;
+      }
+
+      if (lim.limitType === 'REQUEST_MINUTE') {
+        const from = new Date(now.getTime() - 60_000);
+        const used = await this.countRequests(params.userId, from, params.workspaceId);
+        if (used >= value) this.deny('每分钟请求上限已达');
+        continue;
+      }
+      if (lim.limitType === 'REQUEST_HOUR') {
+        const from = new Date(now.getTime() - 3_600_000);
+        const used = await this.countRequests(params.userId, from, params.workspaceId);
+        if (used >= value) this.deny('每小时请求上限已达');
+        continue;
+      }
+      if (lim.limitType === 'CONCURRENCY') {
+        const from = new Date(now.getTime() - 3_000);
+        const used = await this.countRequests(params.userId, from, params.workspaceId);
+        if (used >= value) this.deny('并发数量上限已达');
+        continue;
+      }
+
+      const from = win.from || this.startOfMonth(now);
+      const used = await this.measureLimitUsage(
+        params.userId,
+        lim.limitType,
+        from,
+        params.workspaceId,
+        params.modelName,
+      );
+      const bonus =
+        lim.limitType === 'REQUEST_DAY'
+          ? Number(bonuses.dailyRequests || 0)
+          : lim.limitType === 'REQUEST_MONTH' || lim.limitType === 'REQUEST' || lim.limitType === 'MODEL_CALLS'
+            ? Number(bonuses.monthlyRequests || 0)
+            : 0;
+      const limit = this.applyBonus(value, bonus);
+      if (used >= limit) {
+        this.deny(`${lim.label}额度已用尽`);
+      }
+    }
+  }
+
+  private async countRequests(
+    userId: string,
+    from: Date,
+    workspaceId?: string | null,
+  ) {
+    if (workspaceId) {
+      const agg = await this.prisma.workspaceUsage.aggregate({
+        where: { workspaceId, createdAt: { gte: from } },
+        _sum: { requests: true },
+      });
+      return Number(agg._sum.requests || 0);
+    }
+    return this.prisma.usageLog.count({
+      where: { userId, success: true, createdAt: { gte: from } },
+    });
+  }
+
+  private async measureLimitUsage(
+    userId: string,
+    limitType: PlanLimitType,
+    from: Date,
+    workspaceId?: string | null,
+    modelName?: string,
+  ): Promise<number> {
+    if (workspaceId) {
+      const agg = await this.prisma.workspaceUsage.aggregate({
+        where: { workspaceId, createdAt: { gte: from } },
+        _sum: { requests: true, cost: true },
+      });
+      if (limitType === 'CREDIT') return Number(agg._sum.cost || 0);
+      return Number(agg._sum.requests || 0);
+    }
+
+    if (limitType === 'CREDIT') {
+      return (await this.monthSpendUsd(userId, from)).cost;
+    }
+
+    if (
+      limitType === 'REQUEST' ||
+      limitType === 'REQUEST_DAY' ||
+      limitType === 'REQUEST_MONTH' ||
+      limitType === 'MODEL_CALLS'
+    ) {
+      return this.prisma.usageLog.count({
+        where: { userId, success: true, createdAt: { gte: from } },
+      });
+    }
+
+    if (limitType === 'AUDIO_MINUTES') {
+      const agg = await this.prisma.usageLog.aggregate({
+        where: {
+          userId,
+          success: true,
+          createdAt: { gte: from },
+          OR: [
+            { model: { contains: 'audio' } },
+            { model: { contains: 'whisper' } },
+            { model: { contains: 'tts' } },
+          ],
+        },
+        _sum: { latencyMs: true },
+      });
+      return Number(agg._sum.latencyMs || 0) / 60_000;
+    }
+
+    if (limitType === 'IMAGE' || limitType === 'EMBEDDING') {
+      const models = await this.prisma.model.findMany({
+        where:
+          limitType === 'IMAGE'
+            ? {
+                OR: [
+                  { imagePrice: { gt: 0 } },
+                  { capabilities: { is: { imageGeneration: true } } },
+                  { name: { contains: 'dall-e' } },
+                  { name: { contains: 'image' } },
+                ],
+              }
+            : {
+                OR: [
+                  { capabilities: { is: { embedding: true } } },
+                  { name: { contains: 'embed' } },
+                ],
+              },
+        select: { name: true },
+      });
+      const names = models.map((m) => m.name);
+      if (modelName && !names.includes(modelName)) {
+        // 当前调用若不是该类模型，用量不额外阻断其它类型；此处返回周期内同类用量
+      }
+      if (!names.length) {
+        return this.prisma.usageLog.count({
+          where: {
+            userId,
+            success: true,
+            createdAt: { gte: from },
+            model: {
+              contains: limitType === 'IMAGE' ? 'image' : 'embed',
+            },
+          },
+        });
+      }
+      return this.prisma.usageLog.count({
+        where: {
+          userId,
+          success: true,
+          createdAt: { gte: from },
+          model: { in: names },
+        },
+      });
+    }
+
+    return 0;
   }
 
   /** 成功调用后写套餐用量（个人 PlanUsageLog 或 WorkspaceUsage） */

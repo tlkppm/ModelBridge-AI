@@ -141,11 +141,11 @@ export class HealthService {
     const overall = this.incidents.overallFromModels(mapped);
     const overallLabel =
       overall === 'operational'
-        ? '所有系统正常'
+        ? '所有智能节点运行稳定。'
         : overall === 'degraded'
-          ? '部分服务降级'
+          ? '检测到智能节点波动。我们正在重新稳定连接。'
           : overall === 'outage'
-            ? '服务中断'
+            ? '检测到智能节点波动。我们正在重新稳定连接。'
             : '状态未知';
 
     return {
@@ -885,11 +885,11 @@ export class HealthService {
   statusLabel(s?: HealthStatus | null) {
     switch (s) {
       case HealthStatus.HEALTHY:
-        return '正常运行';
+        return '节点稳定';
       case HealthStatus.DEGRADED:
-        return '性能降级';
+        return '节点波动';
       case HealthStatus.OFFLINE:
-        return '服务不可用';
+        return '连接中断';
       default:
         return '未知';
     }

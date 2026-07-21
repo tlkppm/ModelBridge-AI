@@ -3,6 +3,18 @@
     <div>
       <h2 class="text-lg font-semibold">个人中心</h2>
       <p class="text-sm text-slate-500">账号信息、当前套餐与 AI Credit 额度</p>
+      <div class="mt-2 text-sm text-slate-600">
+        可用余额
+        <span class="font-semibold text-slate-900">
+          ${{ Number(auth.user?.balance ?? 0).toFixed(4) }}
+        </span>
+        <router-link to="/check-in" class="ml-2 text-xs text-indigo-600 hover:underline">
+          每日签到
+        </router-link>
+        <router-link to="/billing" class="ml-2 text-xs text-indigo-600 hover:underline">
+          充值账单
+        </router-link>
+      </div>
     </div>
 
     <el-card shadow="never" class="rounded-2xl" v-loading="planLoading">
@@ -46,7 +58,7 @@
         />
 
         <div class="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-500">
-          <div>{{ planStatus.resets?.note || 'AI Credit 按月重置；时长/次数额度仍按各自周期清零。' }}</div>
+          <div>{{ planStatus.resets?.note || '仅展示当前套餐启用的额度项。' }}</div>
           <div class="mt-1">
             套餐到期：
             {{
@@ -63,19 +75,30 @@
                 : (planStatus.plan?.models || []).map((m) => m.displayName).join('、') || '未绑定'
             }}
           </div>
+          <div
+            v-if="planStatus.plan?.quotaFeatures?.length"
+            class="mt-2 space-y-0.5 text-slate-600"
+          >
+            <div
+              v-for="(line, idx) in planStatus.plan.quotaFeatures"
+              :key="idx"
+            >
+              · {{ line }}
+            </div>
+          </div>
         </div>
 
         <div
-          v-if="otherQuotas.length === 0 && !creditView"
+          v-if="dynamicQuotas.length === 0 && !creditView"
           class="rounded-xl bg-slate-50 px-3 py-4 text-center text-sm text-slate-500"
         >
-          当前套餐未设置用量上限（时长 / Credit / 次数均为不限）
+          当前套餐未启用任何额度限制
         </div>
 
-        <div v-if="otherQuotas.length" class="space-y-4">
-          <div class="text-sm font-medium text-slate-700">其他额度</div>
+        <div v-if="dynamicQuotas.length" class="space-y-4">
+          <div class="text-sm font-medium text-slate-700">额度使用</div>
           <div
-            v-for="q in otherQuotas"
+            v-for="q in dynamicQuotas"
             :key="q.key"
             class="rounded-xl border border-slate-100 p-4"
           >
@@ -89,7 +112,12 @@
               </div>
               <div class="text-right text-xs text-slate-500">
                 <div>
-                  还能用
+                  <span class="font-semibold text-slate-800">
+                    {{ q.usedLabel }} / {{ q.limitLabel }}
+                  </span>
+                </div>
+                <div class="mt-0.5">
+                  剩余
                   <span class="font-semibold text-slate-800">{{ q.remainingLabel }}</span>
                 </div>
               </div>
@@ -97,16 +125,11 @@
 
             <el-progress
               class="mt-3"
-              :percentage="q.limit == null ? 0 : q.percent"
+              :percentage="q.limit == null ? 0 : usagePercent(q)"
               :stroke-width="12"
               :status="progressStatus(q)"
-              :format="() => (q.limit == null ? '不限' : `已用 ${q.percent}%`)"
+              :format="() => (q.limit == null ? '不限' : `已用 ${usagePercent(q)}%`)"
             />
-
-            <div class="mt-2 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
-              <span>已用 {{ q.usedLabel }}</span>
-              <span>上限 {{ q.limitLabel }}</span>
-            </div>
           </div>
         </div>
       </div>
@@ -247,9 +270,9 @@ const creditEstimateText = computed(() => {
   return `预计还能使用：约 ${n} 次请求`
 })
 
-const otherQuotas = computed(() => {
+const dynamicQuotas = computed(() => {
   const list = planStatus.value?.quotas || []
-  return list.filter((q) => q.key !== 'monthlyCredit' && q.limit != null && q.limit > 0)
+  return list.filter((q) => q.key !== 'monthlyCredit' || !creditView.value)
 })
 
 function cycleLabel(c?: string) {
@@ -258,10 +281,22 @@ function cycleLabel(c?: string) {
   return '按月订阅'
 }
 
+function usagePercent(q: PlanQuotaBar) {
+  if (q.limit == null || q.limit <= 0) return 0
+  if (typeof q.percent === 'number' && q.key === 'monthlyCredit') {
+    return Math.min(100, Math.max(0, 100 - q.percent))
+  }
+  if (typeof q.percent === 'number' && q.kind !== 'credit') {
+    return Math.min(100, Math.max(0, q.percent))
+  }
+  return Math.min(100, Math.round((q.used / q.limit) * 100))
+}
+
 function progressStatus(q: PlanQuotaBar) {
   if (q.limit == null) return undefined
-  if (q.percent >= 90) return 'exception'
-  if (q.percent >= 70) return 'warning'
+  const used = usagePercent(q)
+  if (used >= 90) return 'exception'
+  if (used >= 70) return 'warning'
   return 'success'
 }
 

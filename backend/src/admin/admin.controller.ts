@@ -30,6 +30,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UsersService } from '../users/users.service';
 import { UsageService } from '../usage/usage.service';
+import { QuotaAdminService } from './quota-admin.service';
 
 class SetBalanceDto {
   @ApiProperty()
@@ -44,7 +45,7 @@ class SetStatusDto {
   status!: Status;
 }
 
-class AdjustQuotaDto {
+  class AdjustQuotaDto {
   @ApiPropertyOptional({ example: 'TOKEN' })
   @IsOptional()
   @IsString()
@@ -65,6 +66,47 @@ class AdjustQuotaDto {
   @IsOptional()
   @IsBoolean()
   frozen?: boolean;
+}
+
+class ResetPlanQuotaDto {
+  @ApiPropertyOptional({ description: '重置全部额度' })
+  @IsOptional()
+  @IsBoolean()
+  all?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      '指定类型：dailyRequests/monthlyTokens/monthlyCredit/balance/token',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  types?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}
+
+class AdjustPlanQuotaDto {
+  @ApiProperty({
+    description: '调整项列表',
+    example: [{ quotaType: 'monthlyCredit', delta: 50 }],
+  })
+  @IsArray()
+  adjustments!: Array<{ quotaType: string; delta: number }>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  expireTime?: string;
 }
 
 class BanUserDto {
@@ -264,6 +306,7 @@ export class AdminController {
   constructor(
     private readonly users: UsersService,
     private readonly usage: UsageService,
+    private readonly quotaAdmin: QuotaAdminService,
   ) {}
 
   private actor(adminId: string, req: Request) {
@@ -357,24 +400,80 @@ export class AdminController {
 
   @Patch('users/:id/balance')
   @ApiOperation({ summary: '修改用户余额' })
-  setBalance(
+  async setBalance(
     @CurrentUser('id') adminId: string,
     @Req() req: Request,
     @Param('id') id: string,
     @Body() dto: SetBalanceDto,
   ) {
+    await this.quotaAdmin.assertCanManageQuota(adminId);
     return this.users.setBalance(id, dto.balance, this.actor(adminId, req));
   }
 
   @Post('users/:id/quota')
   @ApiOperation({ summary: '调整用户额度（赠送/扣减/冻结）' })
-  adjustQuota(
+  async adjustQuota(
     @CurrentUser('id') adminId: string,
     @Req() req: Request,
     @Param('id') id: string,
     @Body() dto: AdjustQuotaDto,
   ) {
+    await this.quotaAdmin.assertCanManageQuota(adminId);
     return this.users.adjustQuota(id, dto, this.actor(adminId, req));
+  }
+
+  @Get('users/:id/quota-manage')
+  @ApiOperation({ summary: '用户额度管理总览（套餐/用量/日志/时间线）' })
+  quotaManage(@Param('id') id: string) {
+    return this.quotaAdmin.getOverview(id);
+  }
+
+  @Post('users/:id/quota-reset')
+  @ApiOperation({ summary: '重置用户套餐额度' })
+  resetPlanQuota(
+    @CurrentUser('id') adminId: string,
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() dto: ResetPlanQuotaDto,
+  ) {
+    return this.quotaAdmin.resetQuota(
+      id,
+      {
+        all: dto.all,
+        types: dto.types,
+        reason: dto.reason,
+      },
+      this.actor(adminId, req),
+    );
+  }
+
+  @Post('users/:id/quota-adjust')
+  @ApiOperation({ summary: '自定义增减套餐/余额额度' })
+  adjustPlanQuota(
+    @CurrentUser('id') adminId: string,
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() dto: AdjustPlanQuotaDto,
+  ) {
+    return this.quotaAdmin.adjustQuota(
+      id,
+      {
+        adjustments: dto.adjustments || [],
+        reason: dto.reason,
+        expireTime: dto.expireTime,
+      },
+      this.actor(adminId, req),
+    );
+  }
+
+  @Get('users/:id/quota-logs')
+  @ApiOperation({ summary: '额度变更日志' })
+  quotaLogs(
+    @Param('id') id: string,
+    @Query('page') page = 1,
+    @Query('pageSize') pageSize = 50,
+  ) {
+    return this.quotaAdmin.listLogs(id, Number(page), Number(pageSize));
   }
 
   @Patch('users/:id/status')
