@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { HealthService } from './health.service';
 import { IncidentService } from './incident.service';
+import { StatusPageService } from './status-page.service';
 import {
   AdminHealthController,
   HealthStatusAliasController,
@@ -16,7 +17,7 @@ import { SettingsModule } from '../settings/settings.module';
     HealthStatusAliasController,
     AdminHealthController,
   ],
-  providers: [HealthService, IncidentService],
-  exports: [HealthService, IncidentService],
+  providers: [HealthService, IncidentService, StatusPageService],
+  exports: [HealthService, IncidentService, StatusPageService],
 })
 export class HealthMonitorModule {}

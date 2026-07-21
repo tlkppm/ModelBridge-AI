@@ -22,36 +22,87 @@
           </div>
         </div>
       </template>
-      <el-table :data="incidents" v-loading="loading" empty-text="暂无事件" max-height="360">
-        <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
-        <el-table-column label="严重度" width="100">
+      <el-table :data="incidents" v-loading="loading" empty-text="暂无事件" max-height="420">
+        <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip />
+        <el-table-column label="严重度" min-width="140">
           <template #default="{ row }">
-            <el-tag size="small" :type="severityType(row.severity)">
-              {{ row.severityLabel || row.severity }}
-            </el-tag>
+            <el-tooltip
+              :content="severityTooltip(row.severity)"
+              placement="top"
+              :show-after="200"
+            >
+              <span
+                class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium"
+                :class="severityTagClass(row.severity)"
+              >
+                <el-icon :size="13">
+                  <component :is="severityIcon(row.severity)" />
+                </el-icon>
+                {{ row.severityLabel || severityLabel(row.severity) }}
+              </span>
+            </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">{{ row.statusLabel || row.status }}</template>
+        <el-table-column label="影响范围" min-width="120">
+          <template #default="{ row }">
+            <el-tooltip
+              :content="impactScopeTooltip(row.impactScope)"
+              placement="top"
+              :show-after="200"
+            >
+              <span
+                class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium"
+                :class="impactScopeTagClass(row.impactScope)"
+              >
+                <el-icon :size="13">
+                  <component :is="impactScopeIcon(row.impactScope)" />
+                </el-icon>
+                {{ row.impactScopeLabel || impactScopeLabel(row.impactScope) }}
+              </span>
+            </el-tooltip>
+          </template>
         </el-table-column>
-        <el-table-column prop="modelName" label="模型" width="120" show-overflow-tooltip />
-        <el-table-column label="来源" width="80">
-          <template #default="{ row }">{{ row.source === 'manual' ? '手动' : '自动' }}</template>
+        <el-table-column label="状态" min-width="140">
+          <template #default="{ row }">
+            <el-tooltip
+              :content="statusTooltip(row.status)"
+              placement="top"
+              :show-after="200"
+            >
+              <span
+                class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium"
+                :class="incidentStatusTagClass(row.status)"
+              >
+                <el-icon :size="13">
+                  <component :is="incidentStatusIcon(row.status)" />
+                </el-icon>
+                {{ row.statusLabel || incidentStatusLabel(row.status) }}
+              </span>
+            </el-tooltip>
+          </template>
         </el-table-column>
-        <el-table-column label="开始" width="150">
+        <el-table-column prop="modelName" label="模型" min-width="120" show-overflow-tooltip />
+        <el-table-column label="来源" width="90">
+          <template #default="{ row }">
+            <el-tooltip
+              :content="row.source === 'manual' ? '管理员手动创建' : '健康检测自动创建'"
+              placement="top"
+              :show-after="200"
+            >
+              <span class="text-xs text-slate-600">
+                {{ row.source === 'manual' ? '手动' : '自动' }}
+              </span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="开始时间" min-width="160">
           <template #default="{ row }">{{ formatTime(row.startedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
-            <el-button
-              v-if="row.status !== 'resolved'"
-              link
-              type="primary"
-              @click="resolveIncident(row.id)"
-            >
-              标记恢复
+            <el-button link type="primary" @click="openIncidentDetail(row.id)">
+              查看详情
             </el-button>
-            <span v-else class="text-xs text-slate-400">已关闭</span>
           </template>
         </el-table-column>
       </el-table>
@@ -276,10 +327,17 @@
         </el-form-item>
         <el-form-item label="严重度">
           <el-select v-model="createForm.severity" class="w-full">
-            <el-option label="低" value="LOW" />
-            <el-option label="中" value="MEDIUM" />
-            <el-option label="高" value="HIGH" />
-            <el-option label="严重" value="CRITICAL" />
+            <el-option label="Critical" value="CRITICAL" />
+            <el-option label="Major" value="MAJOR" />
+            <el-option label="Minor" value="MINOR" />
+            <el-option label="Low" value="LOW" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="影响范围">
+          <el-select v-model="createForm.impactScope" class="w-full">
+            <el-option label="全部用户" value="all" />
+            <el-option label="部分用户" value="partial" />
+            <el-option label="少量用户" value="few" />
           </el-select>
         </el-form-item>
         <el-form-item label="用户说明">
@@ -299,11 +357,63 @@
         <el-button type="primary" :loading="creating" @click="submitCreate">创建</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="updateVisible" title="更新事件状态" width="480px">
+      <el-form label-width="88px">
+        <el-form-item label="状态">
+          <el-select v-model="updateForm.status" class="w-full">
+            <el-option label="Investigating · 调查中" value="investigating" />
+            <el-option label="Identified · 已定位" value="identified" />
+            <el-option label="Monitoring · 恢复观察" value="monitoring" />
+            <el-option label="Resolved · 已恢复" value="resolved" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="更新说明">
+          <el-input v-model="updateForm.message" type="textarea" :rows="3" placeholder="对外公告更新" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="updateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="updating" @click="submitUpdate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-card shadow="never" class="rounded-2xl">
+      <template #header>
+        <div class="font-medium">状态订阅</div>
+      </template>
+      <el-table :data="subscriptions" v-loading="loading" empty-text="暂无订阅" max-height="280">
+        <el-table-column prop="channel" label="渠道" width="100" />
+        <el-table-column prop="target" label="目标" min-width="200" show-overflow-tooltip />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            {{ row.active ? '启用' : '停用' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="toggleSub(row)">
+              {{ row.active ? '停用' : '启用' }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import {
+  CircleCheckFilled,
+  InfoFilled,
+  Loading,
+  Search,
+  User,
+  UserFilled,
+  Warning,
+  WarningFilled,
+} from '@element-plus/icons-vue'
 import { healthApi, providersApi } from '@/api'
 import { toastSuccess } from '@/utils/toast'
 import BrandLogo from '@/components/BrandLogo.vue'
@@ -311,18 +421,27 @@ import BrandLogo from '@/components/BrandLogo.vue'
 const loading = ref(false)
 const checking = ref(false)
 const creating = ref(false)
+const updating = ref(false)
 const createVisible = ref(false)
+const updateVisible = ref(false)
 const models = ref<any[]>([])
 const logs = ref<any[]>([])
 const notifications = ref<any[]>([])
 const providerKeys = ref<any[]>([])
 const incidents = ref<any[]>([])
+const subscriptions = ref<any[]>([])
 const createForm = reactive({
   title: '',
   modelName: '',
-  severity: 'MEDIUM',
+  severity: 'MINOR',
+  impactScope: 'partial',
   userMessage: '',
   description: '',
+})
+const updateForm = reactive({
+  id: '',
+  status: 'monitoring',
+  message: '',
 })
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -347,9 +466,110 @@ function levelType(level: string) {
 }
 
 function severityType(s: string) {
-  if (s === 'CRITICAL' || s === 'HIGH') return 'danger'
-  if (s === 'MEDIUM') return 'warning'
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return 'danger'
+  if (v === 'MAJOR' || v === 'HIGH') return 'warning'
+  if (v === 'LOW') return 'info'
   return 'info'
+}
+
+function severityLabel(s?: string) {
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return 'Critical'
+  if (v === 'MAJOR' || v === 'HIGH') return 'Major'
+  if (v === 'MINOR' || v === 'MEDIUM') return 'Minor'
+  if (v === 'LOW') return 'Low'
+  return s || '—'
+}
+
+function severityTooltip(s?: string) {
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return 'Critical：服务不可用，影响广泛'
+  if (v === 'MAJOR' || v === 'HIGH') return 'Major：核心能力受损，需优先处理'
+  if (v === 'MINOR' || v === 'MEDIUM') return 'Minor：可感知异常，部分体验受影响'
+  if (v === 'LOW') return 'Low：轻微波动，影响有限'
+  return '严重度等级'
+}
+
+function severityTagClass(s?: string) {
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return 'bg-rose-100 text-rose-800'
+  if (v === 'MAJOR' || v === 'HIGH') return 'bg-orange-100 text-orange-800'
+  if (v === 'MINOR' || v === 'MEDIUM') return 'bg-amber-100 text-amber-800'
+  if (v === 'LOW') return 'bg-slate-100 text-slate-600'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function severityIcon(s?: string) {
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return WarningFilled
+  if (v === 'MAJOR' || v === 'HIGH') return Warning
+  if (v === 'LOW') return InfoFilled
+  return Warning
+}
+
+function impactScopeLabel(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'all') return '全部用户'
+  if (v === 'few') return '少量用户'
+  return '部分用户'
+}
+
+function impactScopeTooltip(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'all') return '全部用户：所有调用方均可能受影响'
+  if (v === 'few') return '少量用户：仅少数请求或用户受影响'
+  return '部分用户：部分请求或用户群体受影响'
+}
+
+function impactScopeTagClass(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'all') return 'bg-rose-50 text-rose-700'
+  if (v === 'few') return 'bg-slate-100 text-slate-600'
+  return 'bg-sky-50 text-sky-700'
+}
+
+function impactScopeIcon(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'all') return UserFilled
+  if (v === 'few') return User
+  return User
+}
+
+function incidentStatusLabel(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'resolved') return 'Resolved'
+  if (v === 'monitoring') return 'Monitoring'
+  if (v === 'identified') return 'Identified'
+  return 'Investigating'
+}
+
+function statusTooltip(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'resolved') return 'Resolved · 已恢复：事件已关闭'
+  if (v === 'monitoring') return 'Monitoring · 恢复观察：修复后持续观察'
+  if (v === 'identified') return 'Identified · 已定位：根因已确认'
+  return 'Investigating · 调查中：正在排查问题'
+}
+
+function incidentStatusTagClass(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'resolved') return 'bg-emerald-100 text-emerald-800'
+  if (v === 'monitoring') return 'bg-amber-100 text-amber-800'
+  if (v === 'identified') return 'bg-orange-100 text-orange-800'
+  return 'bg-rose-100 text-rose-800'
+}
+
+function incidentStatusIcon(s?: string) {
+  const v = (s || '').toLowerCase()
+  if (v === 'resolved') return CircleCheckFilled
+  if (v === 'monitoring') return Loading
+  if (v === 'identified') return WarningFilled
+  return Search
+}
+
+function openIncidentDetail(id: string) {
+  window.open(`/incidents/${id}`, '_blank')
 }
 
 function scoreClass(score?: number | null) {
@@ -394,7 +614,8 @@ function formatTime(v: string) {
 function openCreate() {
   createForm.title = ''
   createForm.modelName = ''
-  createForm.severity = 'MEDIUM'
+  createForm.severity = 'MINOR'
+  createForm.impactScope = 'partial'
   createForm.userMessage = ''
   createForm.description = ''
   createVisible.value = true
@@ -408,10 +629,10 @@ async function submitCreate() {
       title: createForm.title,
       modelName: createForm.modelName,
       severity: createForm.severity,
+      impactScope: createForm.impactScope,
       userMessage: createForm.userMessage,
       description: createForm.description,
       status: 'investigating',
-      impactScope: 'partial',
     })
     toastSuccess('事件已创建')
     createVisible.value = false
@@ -427,15 +648,48 @@ async function resolveIncident(id: string) {
   await load()
 }
 
+function openUpdate(row: any) {
+  updateForm.id = row.id
+  updateForm.status = row.status === 'resolved' ? 'monitoring' : row.status
+  updateForm.message = ''
+  updateVisible.value = true
+}
+
+async function submitUpdate() {
+  if (!updateForm.id || !updateForm.message.trim()) return
+  updating.value = true
+  try {
+    await healthApi.addIncidentUpdate(updateForm.id, {
+      message: updateForm.message,
+      status: updateForm.status,
+    })
+    toastSuccess('事件已更新')
+    updateVisible.value = false
+    await load()
+  } finally {
+    updating.value = false
+  }
+}
+
+async function toggleSub(row: any) {
+  await healthApi.setSubscriptionActive(row.id, !row.active)
+  toastSuccess(row.active ? '已停用' : '已启用')
+  await load()
+}
+
 async function load() {
   loading.value = true
   try {
-    const { data } = await healthApi.adminList()
+    const [{ data }, subsRes] = await Promise.all([
+      healthApi.adminList(),
+      healthApi.adminSubscriptions().catch(() => ({ data: [] })),
+    ])
     models.value = data.models || []
     logs.value = data.logs || []
     notifications.value = data.notifications || []
     providerKeys.value = data.providerKeys || []
     incidents.value = data.incidents?.items || []
+    subscriptions.value = Array.isArray(subsRes.data) ? subsRes.data : []
   } finally {
     loading.value = false
   }

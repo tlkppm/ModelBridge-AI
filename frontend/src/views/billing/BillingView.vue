@@ -220,9 +220,10 @@
             plain
             size="small"
             :loading="planBuying === p.id"
+            :disabled="isCurrentPlan(p.id)"
             @click="buyPlan(p)"
           >
-            购买
+            {{ planBuyLabel(p) }}
           </el-button>
         </div>
       </div>
@@ -316,9 +317,11 @@ type BillingInvoice = {
 
 type BillingSummary = {
   plan?: {
+    id?: string
+    planId?: string
     status?: string
     billingCycle?: string
-    plan?: { name?: string } | null
+    plan?: { id?: string; name?: string } | null
   } | null
   subscription?: { status?: string } | null
   paymentStatus?: string
@@ -368,6 +371,12 @@ const portalAvailable = computed(() => Boolean(summary.value?.portalAvailable))
 const planName = computed(
   () => summary.value?.plan?.plan?.name || summary.value?.plan?.status || '未订阅',
 )
+const currentPlanId = computed(
+  () =>
+    summary.value?.plan?.planId ||
+    summary.value?.plan?.plan?.id ||
+    '',
+)
 const planCycle = computed(() => {
   const c = summary.value?.plan?.billingCycle
   if (!c) return ''
@@ -378,6 +387,12 @@ const planCycle = computed(() => {
   }
   return map[c] || c
 })
+function isCurrentPlan(planId: string) {
+  return Boolean(currentPlanId.value && currentPlanId.value === planId)
+}
+function planBuyLabel(p: { id: string }) {
+  return isCurrentPlan(p.id) ? '当前套餐' : '购买'
+}
 const subscriptionStatusLabel = computed(() => {
   const raw =
     summary.value?.subscription?.status ||
@@ -644,6 +659,10 @@ async function checkout() {
 }
 
 async function buyPlan(p: any) {
+  if (isCurrentPlan(p.id)) {
+    toastWarning('您已订阅该套餐，有效期内无需重复购买')
+    return
+  }
   const price = Number(p.monthlyPrice || 0)
   if (price <= 0) {
     try {
@@ -651,6 +670,9 @@ async function buyPlan(p: any) {
       await plansApi.subscribe(p.id, 'MONTHLY')
       toastSuccess(`已开通套餐 ${p.name}`)
       await loadSummary()
+    } catch (e: any) {
+      const msg = e?.response?.data?.message || e?.message || '开通失败'
+      toastError(Array.isArray(msg) ? msg.join(', ') : String(msg))
     } finally {
       planBuying.value = ''
     }
@@ -676,6 +698,9 @@ async function buyPlan(p: any) {
     }
     toastSuccess('套餐订单已创建')
     await loadOrders()
+  } catch (e: any) {
+    const msg = e?.response?.data?.message || e?.message || '购买失败'
+    toastError(Array.isArray(msg) ? msg.join(', ') : String(msg))
   } finally {
     planBuying.value = ''
   }

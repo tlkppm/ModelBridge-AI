@@ -81,7 +81,9 @@ export class HealthService {
       const currentStatus =
         m.modelStatus?.currentStatus || HealthStatus.UNKNOWN;
       const impact = this.incidents.impactForHealth(currentStatus);
-      const open = activeIncidents.find((i) => i.modelId === m.id);
+      const open = activeIncidents.find(
+        (i) => i.modelId === m.id || i.serviceId === m.id,
+      );
       return {
         modelId: m.id,
         name: m.name,
@@ -123,6 +125,12 @@ export class HealthService {
               severityLabel: open.severityLabel,
               status: open.status,
               statusLabel: open.statusLabel,
+              statusLabelZh: open.statusLabelZh,
+              recoveryStatus: open.recoveryStatus || open.statusLabelZh,
+              impactScope: open.impactScope,
+              impactScopeLabel: open.impactScopeLabel,
+              rootCause: open.rootCause,
+              rootCauseSummary: open.rootCauseSummary,
               userMessage: open.userMessage,
               startedAt: open.startedAt,
             }
@@ -133,11 +141,11 @@ export class HealthService {
     const overall = this.incidents.overallFromModels(mapped);
     const overallLabel =
       overall === 'operational'
-        ? '全部正常'
+        ? '所有系统正常'
         : overall === 'degraded'
-          ? '部分降级'
+          ? '部分服务降级'
           : overall === 'outage'
-            ? '存在故障'
+            ? '服务中断'
             : '状态未知';
 
     return {
@@ -290,32 +298,33 @@ export class HealthService {
     let layer3Ok = false;
     let layer4Score = 0;
 
-    const poolKeys = model.provider.keys
+    const healthyKeys = model.provider.keys
       .filter((k) => k.status === Status.ACTIVE && !k.isolated)
       .sort((a, b) => a.consecutiveFailures - b.consecutiveFailures);
+    // 健康 Key 用尽时仍用已隔离 Key 做恢复探测，避免“禁用后永远无法探测”
+    const recoveryKeys = model.provider.keys
+      .filter((k) => k.status === Status.ACTIVE && k.isolated)
+      .sort((a, b) => a.consecutiveFailures - b.consecutiveFailures);
+    const poolKeys = healthyKeys.length > 0 ? healthyKeys : recoveryKeys;
     const apiKey = poolKeys[0]?.apiKey || model.provider.apiKey;
     const usedKeyId = poolKeys[0]?.id;
 
-    if (model.provider.status !== Status.ACTIVE) {
-      errorMessage = '渠道已禁用';
-      errorType = 'provider_disabled';
-    } else {
-      const probe = await this.probeUpstream(
-        model.provider.baseUrl,
-        apiKey,
-        model.name,
-      );
-      success = probe.responseValid;
-      statusCode = probe.statusCode;
-      errorMessage = probe.errorMessage;
-      errorType = probe.errorType;
-      latency = probe.latencyMs;
-      healthScore = probe.healthScore;
-      layer1Ok = probe.layer1Ok;
-      layer2Ok = probe.layer2Ok;
-      layer3Ok = probe.layer3Ok;
-      layer4Score = probe.layer4Score;
-    }
+    // 健康检测与流量开关解耦：即使渠道被自动暂停/禁用，仍真实探测上游
+    const probe = await this.probeUpstream(
+      model.provider.baseUrl,
+      apiKey,
+      model.name,
+    );
+    success = probe.responseValid;
+    statusCode = probe.statusCode;
+    errorMessage = probe.errorMessage;
+    errorType = probe.errorType;
+    latency = probe.latencyMs;
+    healthScore = probe.healthScore;
+    layer1Ok = probe.layer1Ok;
+    layer2Ok = probe.layer2Ok;
+    layer3Ok = probe.layer3Ok;
+    layer4Score = probe.layer4Score;
 
     if (usedKeyId) {
       if (success) {
@@ -508,19 +517,50 @@ export class HealthService {
           layer4Score,
           consecutiveSuccesses,
           recoverNeed,
+          providerStatus: model.provider.status,
         }),
       },
     });
+
+    const providerRow = await this.prisma.provider.findUnique({
+      where: { id: model.provider.id },
+      select: { status: true, lastHealthError: true },
+    });
+    const lastErr = providerRow?.lastHealthError || '';
+    const manualDisabled =
+      providerRow?.status === Status.DISABLED && lastErr.startsWith('MANUAL:');
+    // 非管理员手动禁用的 DISABLED（含旧数据）均视为可自动恢复
+    const autoPaused =
+      providerRow?.status === Status.DISABLED && !manualDisabled;
 
     await this.prisma.provider.update({
       where: { id: model.provider.id },
       data: {
         healthStatus: currentStatus,
         lastHealthCheck: new Date(),
-        lastHealthError: errorMessage.slice(0, 500),
+        // 保留暂停语义前缀，避免后续探测覆盖后无法识别
+        lastHealthError: manualDisabled
+          ? `MANUAL:${errorMessage || lastErr.replace(/^MANUAL:/, '')}`.slice(
+              0,
+              500,
+            )
+          : autoPaused
+            ? `AUTO_PAUSED:${errorMessage || currentStatus}`.slice(0, 500)
+            : errorMessage.slice(0, 500),
         consecutiveFailures: success ? 0 : { increment: 1 },
       },
     });
+
+    // 自动暂停的渠道：连续真实成功达到阈值后自动恢复流量
+    if (success && consecutiveSuccesses >= recoverNeed && autoPaused) {
+      await this.resumeAutoPausedProvider(
+        model.provider.id,
+        model.provider.name,
+        model.displayName,
+        consecutiveSuccesses,
+      );
+      model.provider.status = Status.ACTIVE;
+    }
 
     const switchThreshold = Math.max(
       1,
@@ -570,6 +610,8 @@ export class HealthService {
       previous: prev?.currentStatus,
       current: currentStatus,
       consecutiveFailures,
+      consecutiveSuccesses,
+      recoverNeed,
       errorMessage,
       hasBackup,
     });
@@ -734,7 +776,7 @@ export class HealthService {
       name: string;
       displayName: string;
       failoverGroup: string;
-      provider: { id: string; name: string };
+      provider: { id: string; name: string; status?: Status };
     },
     consecutiveFailures: number,
     availability: number,
@@ -743,7 +785,7 @@ export class HealthService {
       where: { id: model.provider.id },
       include: { keys: true },
     });
-    if (!provider || provider.status !== Status.ACTIVE) return;
+    if (!provider) return;
 
     // 还有健康 Key：只隔离异常 Key，不暂停整个渠道
     const healthyKeys = provider.keys.filter(
@@ -759,12 +801,17 @@ export class HealthService {
       return;
     }
 
-    await this.prisma.provider.update({
-      where: { id: model.provider.id },
-      data: { status: Status.DISABLED },
-    });
+    // 已自动暂停：不再重复写库/刷通知，健康探测会继续尝试恢复
+    if (
+      provider.status === Status.DISABLED &&
+      (provider.lastHealthError || '').startsWith('AUTO_PAUSED:')
+    ) {
+      return;
+    }
 
-    let message = `渠道「${model.provider.name}」因模型 ${model.displayName} 连续失败(${consecutiveFailures})/可用性 ${availability}% 且无健康 Key，已自动暂停`;
+    // 无健康 Key：暂停接入流量，但保留 AUTO_PAUSED 标记供后续探测自动恢复
+    // （不跳过健康探测；探测与流量开关解耦）
+    let message = `渠道「${model.provider.name}」因模型 ${model.displayName} 连续失败(${consecutiveFailures})/可用性 ${availability}% 且无健康 Key，已自动暂停接入；健康检测将继续探测以便自动恢复`;
 
     if (model.failoverGroup) {
       const backup = await this.prisma.model.findFirst({
@@ -781,6 +828,15 @@ export class HealthService {
         : '；未找到同组备用渠道';
     }
 
+    await this.prisma.provider.update({
+      where: { id: model.provider.id },
+      data: {
+        status: Status.DISABLED,
+        healthStatus: HealthStatus.OFFLINE,
+        lastHealthError: `AUTO_PAUSED:${message}`.slice(0, 500),
+      },
+    });
+
     await this.notify('error', '自动故障转移', message, `provider:${model.provider.id}`);
     this.logger.warn(message);
 
@@ -790,6 +846,34 @@ export class HealthService {
         .post(webhook, { title: '自动故障转移', message }, { timeout: 5000 })
         .catch(() => undefined);
     }
+  }
+
+  /** 连续探测成功后恢复「自动暂停」的渠道（不覆盖管理员手动禁用） */
+  private async resumeAutoPausedProvider(
+    providerId: string,
+    providerName: string,
+    modelDisplayName: string,
+    consecutiveSuccesses: number,
+  ) {
+    await this.prisma.provider.update({
+      where: { id: providerId },
+      data: {
+        status: Status.ACTIVE,
+        consecutiveFailures: 0,
+        healthStatus: HealthStatus.HEALTHY,
+        lastHealthError: '',
+        lastHealthCheck: new Date(),
+      },
+    });
+    // 解除仍隔离的 Key，避免恢复后池子仍为空
+    await this.prisma.providerKey.updateMany({
+      where: { providerId, status: Status.ACTIVE, isolated: true },
+      data: { isolated: false, consecutiveFailures: 0, lastError: '' },
+    });
+
+    const message = `渠道「${providerName}」健康探测连续成功 ${consecutiveSuccesses} 次（模型 ${modelDisplayName}），已自动恢复接入`;
+    await this.notify('info', '渠道自动恢复', message, `provider:${providerId}`);
+    this.logger.log(message);
   }
 
   private async notify(level: string, title: string, message: string, resource = '') {

@@ -14,8 +14,24 @@
           <a href="#pricing" class="hover:text-slate-900">套餐</a>
           <router-link to="/analytics" class="hover:text-slate-900">AI Trends</router-link>
           <router-link to="/status" class="hover:text-slate-900">状态</router-link>
+          <a
+            :href="githubRepoUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hover:text-slate-900"
+          >
+            GitHub
+          </a>
         </nav>
         <div class="flex items-center gap-2">
+          <a
+            :href="githubRepoUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="rounded-lg px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 md:hidden"
+          >
+            GitHub
+          </a>
           <router-link
             v-if="!auth.isLoggedIn"
             to="/login"
@@ -261,11 +277,13 @@
               type="button"
               class="mt-6 w-full rounded-lg py-2.5 text-sm font-medium transition"
               :class="
-                p.highlight
-                  ? 'bg-slate-900 text-white hover:bg-slate-800'
-                  : 'border border-slate-200 bg-white text-slate-800 hover:border-slate-300'
+                currentPlanId === p.id
+                  ? 'cursor-not-allowed border border-slate-200 bg-slate-50 text-slate-400'
+                  : p.highlight
+                    ? 'bg-slate-900 text-white hover:bg-slate-800'
+                    : 'border border-slate-200 bg-white text-slate-800 hover:border-slate-300'
               "
-              :disabled="subscribing === p.id"
+              :disabled="subscribing === p.id || currentPlanId === p.id"
               @click="subscribe(p)"
             >
               {{ buttonLabel(p) }}
@@ -323,6 +341,16 @@
           <ul class="mt-3 space-y-2 text-sm text-slate-600">
             <li><router-link to="/api-keys" class="hover:text-slate-900">API Key</router-link></li>
             <li><router-link to="/usage" class="hover:text-slate-900">用量日志</router-link></li>
+            <li>
+              <a
+                :href="githubRepoUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hover:text-slate-900"
+              >
+                GitHub 仓库
+              </a>
+            </li>
             <li><span class="text-slate-400">OpenAI Compatible API</span></li>
             <li><span class="text-slate-400">/v1/chat/completions</span></li>
           </ul>
@@ -346,7 +374,15 @@
         </div>
       </div>
       <div class="border-t border-slate-100 py-4 text-center text-[11px] text-slate-400">
-        © {{ year }} ModelBridge AI · 模型桥接云
+        © {{ year }} ModelBridge AI · 模型桥接云 ·
+        <a
+          :href="githubRepoUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-slate-500 underline-offset-2 hover:text-slate-700 hover:underline"
+        >
+          GitHub
+        </a>
       </div>
     </footer>
   </div>
@@ -369,6 +405,7 @@ type HomeModel = ModelItem & {
 const auth = useAuthStore()
 const router = useRouter()
 const year = new Date().getFullYear()
+const githubRepoUrl = 'https://github.com/tlkppm/ModelBridge-AI'
 
 const models = ref<HomeModel[]>([])
 const plans = ref<PlanItem[]>([])
@@ -376,6 +413,7 @@ const loadingModels = ref(true)
 const loadingPlans = ref(true)
 const billing = ref<'MONTHLY' | 'YEARLY'>('MONTHLY')
 const subscribing = ref('')
+const currentPlanId = ref('')
 
 const features = [
   {
@@ -431,6 +469,7 @@ function formatTokens(n: number) {
 }
 
 function buttonLabel(p: PlanItem) {
+  if (currentPlanId.value && currentPlanId.value === p.id) return '当前套餐'
   if (p.monthlyPrice <= 0 && p.yearlyPrice <= 0) return '免费使用'
   if (p.highlight) return '余额购买'
   return '余额升级'
@@ -439,6 +478,10 @@ function buttonLabel(p: PlanItem) {
 async function subscribe(p: PlanItem) {
   if (!auth.isLoggedIn) {
     router.push({ path: '/register', query: { plan: p.id } })
+    return
+  }
+  if (currentPlanId.value && currentPlanId.value === p.id) {
+    ElMessage.warning('您已订阅该套餐，有效期内无需重复购买')
     return
   }
   const price = billing.value === 'YEARLY' ? p.yearlyPrice : p.monthlyPrice
@@ -456,6 +499,7 @@ async function subscribe(p: PlanItem) {
     } else {
       await auth.fetchProfile().catch(() => undefined)
     }
+    currentPlanId.value = p.id
     ElMessage.success(data?.payment?.message || `已订阅 ${p.name}`)
     router.push('/profile')
   } catch (e: unknown) {
@@ -472,10 +516,13 @@ type StatusRow = { modelId: string; currentStatus: string; averageLatency: numbe
 
 onMounted(async () => {
   try {
-    const [modelsRes, plansRes, statusRes] = await Promise.all([
+    const [modelsRes, plansRes, statusRes, myPlanRes] = await Promise.all([
       modelsApi.listPublic(),
       plansApi.listPublic().catch(() => ({ data: [] as PlanItem[] })),
       healthApi.publicStatus().catch(() => null),
+      auth.isLoggedIn
+        ? plansApi.myCurrent().catch(() => null)
+        : Promise.resolve(null),
     ])
     const rows = ((statusRes as { data?: { models?: StatusRow[] } } | null)?.data?.models ||
       []) as StatusRow[]
@@ -489,6 +536,7 @@ onMounted(async () => {
       }
     })
     plans.value = plansRes.data || []
+    currentPlanId.value = myPlanRes?.data?.plan?.id || ''
   } finally {
     loadingModels.value = false
     loadingPlans.value = false

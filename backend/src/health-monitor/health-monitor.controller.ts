@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  OnModuleInit,
   Param,
   Patch,
   Post,
@@ -13,6 +14,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { HealthService } from './health.service';
@@ -21,21 +23,73 @@ import {
   IncidentStatus,
   OpenIncidentInput,
 } from './incident.service';
+import { StatusPageService } from './status-page.service';
 
 /** 公开状态：GET /api/status */
 @ApiTags('status')
 @Controller('status')
-export class StatusController {
+export class StatusController implements OnModuleInit {
   constructor(
     private readonly health: HealthService,
     private readonly incidents: IncidentService,
+    private readonly statusPage: StatusPageService,
   ) {}
+
+  onModuleInit() {
+    this.incidents.setNotifyHook((payload) =>
+      this.statusPage.notifySubscribers(payload),
+    );
+  }
 
   @Public()
   @Get()
-  @ApiOperation({ summary: '公开模型健康状态 + 事件摘要' })
-  publicStatus() {
-    return this.health.publicStatus();
+  @ApiOperation({ summary: 'Status Page Pro 公开总览' })
+  publicStatus(@Query('pro') pro?: string) {
+    if (pro === '0' || pro === 'false') {
+      return this.health.publicStatus();
+    }
+    return this.statusPage.proOverview();
+  }
+
+  @Public()
+  @Get('uptime')
+  @ApiOperation({ summary: '服务可用率趋势（默认 90 天）' })
+  uptime(@Query('days') days?: string) {
+    return this.statusPage.uptimeTrend(days ? Number(days) : 90);
+  }
+
+  @Public()
+  @Get('calendar')
+  @ApiOperation({ summary: '状态日历（默认 90 天）' })
+  calendar(@Query('days') days?: string) {
+    return this.statusPage.statusCalendar(days ? Number(days) : 90);
+  }
+
+  @Public()
+  @Get('calendar/:date')
+  @ApiOperation({ summary: '某日事件列表' })
+  calendarDay(@Param('date') date: string) {
+    return this.statusPage.incidentsOnDate(date);
+  }
+
+  @Public()
+  @Get('components')
+  @ApiOperation({ summary: 'Service Components 列表' })
+  async components() {
+    const data = await this.health.publicStatus();
+    return {
+      updatedAt: data.updatedAt,
+      overall: data.overall,
+      summary: data.summary,
+      components: data.models,
+    };
+  }
+
+  @Public()
+  @Get('components/:slug')
+  @ApiOperation({ summary: '服务组件详情' })
+  componentDetail(@Param('slug') slug: string) {
+    return this.statusPage.componentDetail(decodeURIComponent(slug));
   }
 
   @Public()
@@ -47,8 +101,14 @@ export class StatusController {
 
   @Public()
   @Get('incidents')
-  @ApiOperation({ summary: '当前活跃事件' })
-  activeIncidents() {
+  @ApiOperation({ summary: '事件列表（默认活跃；all=1 含历史）' })
+  async incidentsList(
+    @Query('all') all?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (all === '1' || all === 'true') {
+      return this.incidents.listHistory(limit ? Number(limit) : 50);
+    }
     return this.incidents.listActive();
   }
 
@@ -57,6 +117,28 @@ export class StatusController {
   @ApiOperation({ summary: '事件历史时间线' })
   history(@Query('limit') limit?: string) {
     return this.incidents.listHistory(limit ? Number(limit) : 30);
+  }
+
+  @Public()
+  @Get('incidents/:id')
+  @ApiOperation({ summary: '事件详情 + 更新时间线' })
+  incidentDetail(@Param('id') id: string) {
+    return this.incidents.getById(id);
+  }
+
+  @Public()
+  @Post('subscribe')
+  @ApiOperation({ summary: '订阅状态更新（email / webhook / inapp）' })
+  subscribe(
+    @Body()
+    body: { channel: 'email' | 'webhook' | 'inapp'; target: string },
+    @CurrentUser('id') userId?: string,
+  ) {
+    return this.statusPage.subscribe({
+      channel: body.channel,
+      target: body.target,
+      userId,
+    });
   }
 
   @Public()
@@ -76,7 +158,6 @@ export class StatusController {
       res.write(payload);
     });
 
-    // 心跳防断连
     const heartbeat = setInterval(() => {
       res.write(`: ping ${Date.now()}\n\n`);
     }, 25000);
@@ -112,6 +193,7 @@ export class AdminHealthController {
   constructor(
     private readonly health: HealthService,
     private readonly incidents: IncidentService,
+    private readonly statusPage: StatusPageService,
   ) {}
 
   @Get()
@@ -158,6 +240,12 @@ export class AdminHealthController {
     return this.incidents.createManual(body);
   }
 
+  @Get('incidents/:id')
+  @ApiOperation({ summary: '事件详情' })
+  getIncident(@Param('id') id: string) {
+    return this.incidents.getById(id);
+  }
+
   @Patch('incidents/:id')
   @ApiOperation({ summary: '更新事件状态' })
   updateIncident(
@@ -167,6 +255,15 @@ export class AdminHealthController {
     return this.incidents.updateStatus(id, body.status, body.note);
   }
 
+  @Post('incidents/:id/updates')
+  @ApiOperation({ summary: '追加事件更新记录' })
+  addIncidentUpdate(
+    @Param('id') id: string,
+    @Body() body: { message: string; status?: IncidentStatus },
+  ) {
+    return this.incidents.addUpdate(id, body);
+  }
+
   @Post('incidents/:id/resolve')
   @ApiOperation({ summary: '关闭事件' })
   resolveIncident(
@@ -174,5 +271,20 @@ export class AdminHealthController {
     @Body() body?: { note?: string },
   ) {
     return this.incidents.resolve(id, body?.note);
+  }
+
+  @Get('subscriptions')
+  @ApiOperation({ summary: '状态订阅列表' })
+  listSubscriptions() {
+    return this.statusPage.listSubscriptions();
+  }
+
+  @Patch('subscriptions/:id')
+  @ApiOperation({ summary: '启用/停用订阅' })
+  patchSubscription(
+    @Param('id') id: string,
+    @Body() body: { active: boolean },
+  ) {
+    return this.statusPage.setSubscriptionActive(id, Boolean(body.active));
   }
 }

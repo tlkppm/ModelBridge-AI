@@ -379,19 +379,29 @@ model SystemNotification {
 model IncidentEvent {
   id              String    @id @default(uuid())
   modelId         String?
+  /// 与 modelId 对齐；用于 service_id + fingerprint 去重
+  serviceId       String?
+  /// 同 service 内去重键；active 事件唯一
+  fingerprint     String    @default("")
   modelName       String    @default("")
   title           String
   description     String    @default("")
-  /// LOW | MEDIUM | HIGH | CRITICAL
-  severity        String    @default("MEDIUM")
+  /// CRITICAL | MAJOR | MINOR | LOW
+  severity        String    @default("MINOR")
   /// investigating | identified | monitoring | resolved
   status          String    @default("investigating")
   /// chat | embedding | all
   affectedFeature String    @default("chat")
-  /// all | partial
+  /// all | partial | few
   impactScope     String    @default("partial")
   /// 用户友好说明
   userMessage     String    @default("")
+  /// 问题原因
+  rootCause       String    @default("")
+  /// 调查过程
+  investigationNotes String @default("")
+  /// 解决方案
+  resolutionNotes String    @default("")
   /// auto | manual
   source          String    @default("auto")
   startedAt       DateTime  @default(now())
@@ -399,13 +409,50 @@ model IncidentEvent {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  model Model? @relation(fields: [modelId], references: [id], onDelete: SetNull)
+  model   Model?            @relation(fields: [modelId], references: [id], onDelete: SetNull)
+  updates IncidentUpdate[]
 
   @@index([modelId])
+  @@index([serviceId, fingerprint, status])
   @@index([status])
   @@index([startedAt])
   @@index([severity])
   @@map("incident_events")
+}
+
+/// 事件时间线更新（Statuspage 风格）
+model IncidentUpdate {
+  id         String   @id @default(uuid())
+  incidentId String
+  /// 可选：investigating | identified | monitoring | resolved
+  status     String   @default("")
+  message    String
+  /// auto | manual
+  source     String   @default("manual")
+  createdAt  DateTime @default(now())
+
+  incident IncidentEvent @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  @@index([incidentId])
+  @@index([createdAt])
+  @@map("incident_updates")
+}
+
+/// 状态页订阅：email / webhook / inapp
+model StatusSubscription {
+  id        String   @id @default(uuid())
+  /// email | webhook | inapp
+  channel   String
+  /// 邮箱 / Webhook URL / userId
+  target    String
+  userId    String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([channel, active])
+  @@index([target])
+  @@map("status_subscriptions")
 }
 
 /// 使用日志

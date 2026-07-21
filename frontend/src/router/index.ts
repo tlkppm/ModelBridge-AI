@@ -18,6 +18,24 @@ const router = createRouter({
       meta: { public: true },
     },
     {
+      path: '/model-status/:slug',
+      name: 'model-status',
+      component: () => import('@/views/status/ModelStatusDetailView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/incidents',
+      name: 'incidents',
+      component: () => import('@/views/status/IncidentsView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/incidents/:id',
+      name: 'incident-detail',
+      component: () => import('@/views/status/IncidentDetailView.vue'),
+      meta: { public: true },
+    },
+    {
       path: '/analytics',
       name: 'analytics',
       component: () => import('@/views/AnalyticsView.vue'),

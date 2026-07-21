@@ -252,6 +252,35 @@ export class PlansService {
     return end;
   }
 
+  /**
+   * 用户侧购买：已生效同套餐不可再买（管理员分配 / 自动挂 Free 不走此校验）
+   */
+  async assertNotAlreadySubscribed(userId: string, planId: string) {
+    const now = new Date();
+    await this.prisma.userPlan.updateMany({
+      where: {
+        userId,
+        status: 'ACTIVE',
+        endTime: { lt: now },
+      },
+      data: { status: 'EXPIRED' },
+    });
+
+    const active = await this.prisma.userPlan.findFirst({
+      where: { userId, status: 'ACTIVE', planId },
+      include: { plan: { select: { name: true } } },
+    });
+    if (!active) return;
+
+    const name = active.plan?.name || '该套餐';
+    const endHint = active.endTime
+      ? `（有效期至 ${active.endTime.toLocaleString('zh-CN')}）`
+      : '';
+    throw new BadRequestException(
+      `您已订阅「${name}」${endHint}，有效期内不可重复购买同一套餐。如需更换，请选择其他套餐。`,
+    );
+  }
+
   /** 激活/切换用户套餐 */
   async activateForUser(
     userId: string,
@@ -307,6 +336,8 @@ export class PlansService {
     if (plan.status !== Status.ACTIVE) {
       throw new BadRequestException('套餐未启用');
     }
+
+    await this.assertNotAlreadySubscribed(userId, planId);
 
     const price =
       billingCycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;

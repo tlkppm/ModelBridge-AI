@@ -477,6 +477,49 @@ export class PaymentsService {
     };
   }
 
+  /** 用户侧下单：已生效同套餐不可再买 */
+  private async assertNotAlreadyOnPlan(userId: string, planId: string) {
+    const now = new Date();
+    await this.prisma.userPlan.updateMany({
+      where: {
+        userId,
+        status: 'ACTIVE',
+        endTime: { lt: now },
+      },
+      data: { status: 'EXPIRED' },
+    });
+
+    const active = await this.prisma.userPlan.findFirst({
+      where: { userId, status: 'ACTIVE', planId },
+      include: { plan: { select: { name: true } } },
+    });
+    if (!active) {
+      const pending = await this.prisma.paymentOrder.findFirst({
+        where: {
+          userId,
+          orderType: 'plan',
+          planId,
+          orderStatus: 'pending',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (pending) {
+        throw new BadRequestException(
+          '您已有该套餐的待支付订单，请先完成支付或等待订单关闭后再试',
+        );
+      }
+      return;
+    }
+
+    const name = active.plan?.name || '该套餐';
+    const endHint = active.endTime
+      ? `（有效期至 ${active.endTime.toLocaleString('zh-CN')}）`
+      : '';
+    throw new BadRequestException(
+      `您已订阅「${name}」${endHint}，有效期内不可重复购买同一套餐。如需更换，请选择其他套餐。`,
+    );
+  }
+
   async createCheckout(
     userId: string,
     data: {
@@ -498,6 +541,14 @@ export class PaymentsService {
     }
 
     const orderType = data.orderType || 'recharge';
+
+    // 套餐：有效期内禁止重复购买同一套餐
+    if (orderType === 'plan') {
+      if (!data.planId?.trim()) {
+        throw new BadRequestException('缺少套餐 ID');
+      }
+      await this.assertNotAlreadyOnPlan(userId, data.planId.trim());
+    }
 
     // 充值：验证码 + 总开关 + 协议同意（套餐购买不走充值协议/充值验证码 UI）
     if (orderType === 'recharge') {
@@ -746,21 +797,43 @@ export class PaymentsService {
             transactionId || `txn_${randomBytes(6).toString('hex')}`,
         },
       });
+
+      const now = new Date();
       await this.prisma.userPlan.updateMany({
-        where: { userId: user.id, status: 'ACTIVE' },
-        data: { status: 'CANCELLED', endTime: new Date() },
-      });
-      const endTime = new Date(Date.now() + 30 * 86400_000);
-      await this.prisma.userPlan.create({
-        data: {
+        where: {
           userId: user.id,
-          planId: order.planId,
           status: 'ACTIVE',
-          startTime: new Date(),
-          endTime,
-          billingCycle: 'MONTHLY',
+          endTime: { lt: now },
+        },
+        data: { status: 'EXPIRED' },
+      });
+      const sameActive = await this.prisma.userPlan.findFirst({
+        where: {
+          userId: user.id,
+          status: 'ACTIVE',
+          planId: order.planId,
         },
       });
+
+      // 并发/重复支付：已生效同套餐则只落账，不重置有效期
+      if (!sameActive) {
+        await this.prisma.userPlan.updateMany({
+          where: { userId: user.id, status: 'ACTIVE' },
+          data: { status: 'CANCELLED', endTime: now },
+        });
+        const endTime = new Date(Date.now() + 30 * 86400_000);
+        await this.prisma.userPlan.create({
+          data: {
+            userId: user.id,
+            planId: order.planId,
+            status: 'ACTIVE',
+            startTime: now,
+            endTime,
+            billingCycle: 'MONTHLY',
+          },
+        });
+      }
+
       await this.prisma.balanceTransaction.create({
         data: {
           userId: user.id,
@@ -768,7 +841,9 @@ export class PaymentsService {
           amount: 0,
           beforeBalance: user.balance,
           afterBalance: user.balance,
-          description: `购买套餐支付 ${order.currency} ${order.amount}`,
+          description: sameActive
+            ? `购买套餐支付 ${order.currency} ${order.amount}（已生效同套餐，未重置周期）`
+            : `购买套餐支付 ${order.currency} ${order.amount}`,
           orderId: order.id,
         },
       });
@@ -776,9 +851,18 @@ export class PaymentsService {
         orderId,
         event: 'checkout.completed',
         status: 'paid',
-        response: JSON.stringify({ planId: order.planId, amount: order.amount }),
+        response: JSON.stringify({
+          planId: order.planId,
+          amount: order.amount,
+          alreadyActive: Boolean(sameActive),
+        }),
       });
-      return { success: true, balance: user.balance, planId: order.planId };
+      return {
+        success: true,
+        balance: user.balance,
+        planId: order.planId,
+        alreadyActive: Boolean(sameActive),
+      };
     }
 
     const before = user.balance;

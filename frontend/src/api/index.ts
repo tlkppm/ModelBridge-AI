@@ -511,13 +511,22 @@ export const paymentApi = {
     http.get('/api/admin/payments/logs', { params: { page, pageSize } }),
 }
 
-/** 模型健康监控 + 公开事件 */
+/** 模型健康监控 + 公开事件 + Status Page Pro */
 export const healthApi = {
   publicStatus: () => http.get('/api/status'),
+  uptime: (days = 90) => http.get('/api/status/uptime', { params: { days } }),
+  calendar: (days = 90) => http.get('/api/status/calendar', { params: { days } }),
+  calendarDay: (date: string) => http.get(`/api/status/calendar/${date}`),
+  components: () => http.get('/api/status/components'),
+  componentDetail: (slug: string) =>
+    http.get(`/api/status/components/${encodeURIComponent(slug)}`),
   alerts: () => http.get('/api/status/alerts'),
   activeIncidents: () => http.get('/api/status/incidents'),
   incidentHistory: (limit = 30) =>
     http.get('/api/status/incidents/history', { params: { limit } }),
+  incidentDetail: (id: string) => http.get(`/api/status/incidents/${id}`),
+  subscribe: (data: { channel: 'email' | 'webhook' | 'inapp'; target: string }) =>
+    http.post('/api/status/subscribe', data),
   adminList: () => http.get('/api/admin/health'),
   runCheck: () => http.post('/api/admin/health/check'),
   notifications: (unreadOnly = false) =>
@@ -529,8 +538,13 @@ export const healthApi = {
     http.post('/api/admin/health/incidents', data),
   updateIncident: (id: string, data: { status: string; note?: string }) =>
     http.patch(`/api/admin/health/incidents/${id}`, data),
+  addIncidentUpdate: (id: string, data: { message: string; status?: string }) =>
+    http.post(`/api/admin/health/incidents/${id}/updates`, data),
   resolveIncident: (id: string, note?: string) =>
     http.post(`/api/admin/health/incidents/${id}/resolve`, { note }),
+  adminSubscriptions: () => http.get('/api/admin/health/subscriptions'),
+  setSubscriptionActive: (id: string, active: boolean) =>
+    http.patch(`/api/admin/health/subscriptions/${id}`, { active }),
 }
 
 /** 套餐订阅 */

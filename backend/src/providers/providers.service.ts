@@ -86,13 +86,23 @@ export class ProvidersService {
   }
 
   async update(id: string, dto: Partial<CreateProviderDto>) {
-    await this.ensure(id);
+    const existing = await this.ensure(id);
     const brand =
       dto.brand !== undefined
         ? dto.brand
         : dto.name || dto.baseUrl
           ? detectBrand(dto.name, dto.baseUrl)
           : undefined;
+    const nextStatus = dto.status;
+    let lastHealthError: string | undefined;
+    // 管理员手动禁用：打 MANUAL 标记，避免健康自动恢复误开启
+    if (nextStatus === Status.DISABLED && existing.status !== Status.DISABLED) {
+      lastHealthError = 'MANUAL:管理员手动禁用';
+    }
+    // 管理员手动启用：清掉暂停/手动标记
+    if (nextStatus === Status.ACTIVE && existing.status !== Status.ACTIVE) {
+      lastHealthError = '';
+    }
     const updated = await this.prisma.provider.update({
       where: { id },
       data: {
@@ -104,6 +114,7 @@ export class ProvidersService {
         weight: dto.weight,
         remark: dto.remark,
         status: dto.status,
+        ...(lastHealthError !== undefined ? { lastHealthError } : {}),
       },
     });
     // 同步主 Key 到健康池（有则更新 primary，无则创建）
@@ -227,6 +238,8 @@ export class ProvidersService {
         continue;
       }
       const apiKey = this.pickHealthyKey(model.provider);
+      // 全部 Key 已隔离：不回落坏 Key，避免把流量打进已知故障池
+      if (!apiKey) continue;
       return {
         ...model,
         provider: {
@@ -296,7 +309,7 @@ export class ProvidersService {
     return null;
   }
 
-  /** 多 Key 池：未隔离且 ACTIVE 优先，失败次数少优先 */
+  /** 多 Key 池：未隔离且 ACTIVE 优先；全部隔离时返回空（不给流量用坏 Key） */
   private pickHealthyKey(provider: {
     apiKey: string;
     keys: Array<{
@@ -305,11 +318,15 @@ export class ProvidersService {
       isolated: boolean;
       consecutiveFailures: number;
     }>;
-  }) {
+  }): string | null {
     const healthy = provider.keys
       .filter((k) => k.status === Status.ACTIVE && !k.isolated)
       .sort((a, b) => a.consecutiveFailures - b.consecutiveFailures);
-    return healthy[0]?.apiKey || provider.apiKey;
+    if (healthy[0]?.apiKey) return healthy[0].apiKey;
+    // 尚未配置 Key 池时回落主 apiKey
+    if (!provider.keys.length) return provider.apiKey || null;
+    // 有 Key 池但全部隔离：拒绝回落，交由上层 503 / 备用渠道
+    return null;
   }
 
   private async ensure(id: string) {

@@ -1,65 +1,42 @@
 <template>
   <div class="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-50">
-    <header class="mx-auto flex max-w-4xl items-center justify-between px-6 py-6">
+    <header class="mx-auto flex max-w-5xl items-center justify-between px-6 py-6">
       <router-link to="/" class="flex items-center gap-2">
         <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-sm font-bold text-white">
           MB
         </div>
         <div>
           <div class="text-sm font-semibold text-slate-900">ModelBridge Status</div>
-          <div class="text-xs text-slate-400">公开服务状态页</div>
+          <div class="text-xs text-slate-400">企业级 AI 服务状态页</div>
         </div>
       </router-link>
       <div class="flex items-center gap-3 text-sm">
         <span class="text-slate-400">{{ updatedText }}</span>
+        <router-link to="/incidents" class="text-slate-600 hover:text-indigo-600">历史事件</router-link>
+        <a
+          href="https://github.com/tlkppm/ModelBridge-AI"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-slate-600 hover:text-indigo-600"
+        >
+          GitHub
+        </a>
         <router-link to="/" class="text-indigo-600 hover:underline">返回首页</router-link>
       </div>
     </header>
 
-    <main class="mx-auto max-w-4xl space-y-6 px-6 pb-16">
-      <!-- 总览 -->
-      <section class="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 class="text-2xl font-semibold text-slate-900">系统状态</h1>
-            <p class="mt-1 text-sm text-slate-500">实时探测 · 异常事件 · 约 30 秒自动刷新</p>
-          </div>
-          <div
-            class="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium"
-            :class="overallBadgeClass"
-          >
-            <el-icon :size="16">
-              <component :is="overallIcon" />
-            </el-icon>
-            {{ overallLabel }}
-          </div>
-        </div>
+    <main class="mx-auto max-w-5xl space-y-6 px-6 pb-16">
+      <div v-if="errorMsg" class="rounded-xl border border-rose-100 bg-rose-50 px-4 py-3 text-sm text-rose-600">
+        {{ errorMsg }}
+      </div>
 
-        <div class="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div class="rounded-xl bg-slate-50 p-4 text-center">
-            <div class="text-2xl font-semibold text-slate-900">{{ summary.total }}</div>
-            <div class="text-xs text-slate-500">全部模型</div>
-          </div>
-          <div class="rounded-xl bg-emerald-50 p-4 text-center">
-            <div class="text-2xl font-semibold text-emerald-700">{{ summary.healthy }}</div>
-            <div class="text-xs text-emerald-600">正常</div>
-          </div>
-          <div class="rounded-xl bg-amber-50 p-4 text-center">
-            <div class="text-2xl font-semibold text-amber-700">{{ summary.degraded }}</div>
-            <div class="text-xs text-amber-600">降级</div>
-          </div>
-          <div class="rounded-xl bg-rose-50 p-4 text-center">
-            <div class="text-2xl font-semibold text-rose-700">{{ summary.offline }}</div>
-            <div class="text-xs text-rose-600">离线</div>
-          </div>
-          <div class="rounded-xl bg-indigo-50 p-4 text-center">
-            <div class="text-2xl font-semibold text-indigo-700">{{ summary.activeIncidents }}</div>
-            <div class="text-xs text-indigo-600">活跃事件</div>
-          </div>
-        </div>
-      </section>
+      <StatusOverview
+        title="系统当前状态"
+        :overall="overall"
+        :overall-label="overallLabel"
+        :summary="summary"
+      />
 
-      <!-- 活跃事件 -->
       <section
         v-if="activeIncidents.length"
         class="overflow-hidden rounded-2xl border border-rose-100 bg-white shadow-sm"
@@ -74,14 +51,36 @@
         >
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <div class="font-medium text-slate-900">{{ inc.title }}</div>
+              <router-link
+                :to="`/incidents/${inc.id}`"
+                class="font-medium text-slate-900 hover:text-indigo-600"
+              >
+                {{ inc.title }}
+              </router-link>
               <p class="mt-1 text-sm leading-6 text-slate-600">
                 {{ inc.userMessage || inc.description }}
               </p>
+              <div
+                v-if="inc.rootCause || inc.rootCauseSummary"
+                class="mt-2 rounded-lg bg-orange-50 px-3 py-2 text-xs leading-5 text-orange-900"
+              >
+                <span class="font-medium">问题定位：</span>
+                {{
+                  inc.rootCause ||
+                  String(inc.rootCauseSummary || '').replace(/^问题定位：/, '')
+                }}
+              </div>
               <div class="mt-2 flex flex-wrap gap-2 text-xs text-slate-400">
+                <span
+                  class="rounded-full px-2 py-0.5 font-medium"
+                  :class="statusClass(inc.status)"
+                >
+                  {{ inc.statusLabel || inc.status }}
+                  <template v-if="inc.statusLabelZh"> · {{ inc.statusLabelZh }}</template>
+                </span>
                 <span>{{ formatTime(inc.startedAt) }}</span>
+                <span v-if="inc.durationLabel">· {{ inc.durationLabel }}</span>
                 <span v-if="inc.modelName">· {{ inc.modelName }}</span>
-                <span>· {{ inc.affectedFeatureLabel || inc.affectedFeature }}</span>
                 <span>· {{ inc.impactScopeLabel || inc.impactScope }}</span>
               </div>
             </div>
@@ -89,106 +88,80 @@
               <span class="rounded-full px-2.5 py-1 text-xs font-medium" :class="severityClass(inc.severity)">
                 {{ inc.severityLabel || inc.severity }}
               </span>
-              <span class="text-xs text-slate-500">{{ inc.statusLabel || inc.status }}</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 模型列表 -->
+      <UptimeChart
+        :days="90"
+        :average="uptimeAverage"
+        :points="uptimePoints"
+      />
+
+      <StatusCalendar :cells="calendarCells" />
+
       <section class="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm">
-        <div class="border-b border-slate-50 px-5 py-3 text-sm font-medium text-slate-700">
-          AI 模型
-        </div>
-        <div
-          v-for="m in models"
-          :key="m.modelId"
-          class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-50 px-5 py-4 last:border-0"
-        >
-          <div class="flex items-center gap-3">
-            <BrandLogo :brand="m.brand" :logo-url="m.logoUrl" :name="m.name" />
-            <div>
-              <div class="font-medium text-slate-900">{{ m.displayName }}</div>
-              <div class="mt-0.5 text-xs text-slate-400">
-                {{ m.name }} · {{ m.providerName }}
-              </div>
-              <div
-                v-if="m.activeIncident?.userMessage || m.impactDescription"
-                class="mt-1 max-w-md text-xs leading-5 text-slate-500"
-              >
-                {{ m.activeIncident?.userMessage || m.impactDescription }}
-              </div>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-4 text-sm">
-            <span v-if="m.averageLatency" class="text-slate-500">{{ m.averageLatency }}ms</span>
-            <span
-              v-if="m.effectiveSuccessRate != null || m.availability != null"
-              class="text-slate-500"
-            >
-              有效
-              {{
-                m.effectiveSuccessRate != null ? m.effectiveSuccessRate : m.availability
-              }}%
-            </span>
-            <span
-              v-if="m.healthScore != null && m.healthScore > 0"
-              class="text-slate-500"
-            >
-              分 {{ m.healthScore }}
-            </span>
-            <span
-              class="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
-              :class="badgeClass(m.currentStatus)"
-            >
-              <el-icon :size="14">
-                <component :is="statusIcon(m.currentStatus)" />
-              </el-icon>
-              {{ m.label || statusLabel(m.currentStatus) }}
-            </span>
-          </div>
-        </div>
-        <div v-if="errorMsg" class="p-10 text-center text-sm text-rose-500">{{ errorMsg }}</div>
-        <div v-else-if="!loading && models.length === 0" class="p-10 text-center text-sm text-slate-400">
-          暂无模型状态数据
+        <div class="flex items-center justify-between border-b border-slate-50 px-5 py-3">
+          <div class="text-sm font-medium text-slate-700">Service Components</div>
+          <div class="text-xs text-slate-400">点击查看详情</div>
         </div>
         <div v-if="loading" class="p-10 text-center text-sm text-slate-400">加载中...</div>
+        <div v-else-if="!components.length" class="p-10 text-center text-sm text-slate-400">
+          暂无模型状态数据
+        </div>
+        <ServiceCard
+          v-for="m in components"
+          :key="m.modelId"
+          :model-id="m.modelId"
+          :name="m.name"
+          :display-name="m.displayName"
+          :brand="m.brand"
+          :logo-url="m.logoUrl"
+          :provider-name="m.providerName"
+          :current-status="m.currentStatus"
+          :average-latency="m.averageLatency"
+          :success-rate="m.effectiveSuccessRate ?? m.availability"
+          :last-check="m.lastCheck"
+          :description="m.activeIncident?.userMessage || m.impactDescription"
+          :operational-label="m.operationalLabel || m.label"
+          :label="m.label"
+          :href="m.href"
+          :incident="m.activeIncident"
+        />
       </section>
 
-      <!-- 历史时间线 -->
       <section class="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
-        <h2 class="text-sm font-medium text-slate-800">事件历史</h2>
-        <ol class="mt-4 space-y-0 border-l border-slate-200 pl-5">
-          <li
-            v-for="h in history"
-            :key="h.id"
-            class="relative pb-5 last:pb-0"
-          >
-            <span
-              class="absolute -left-[1.4rem] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-white"
-              :class="h.status === 'resolved' ? 'bg-emerald-400' : 'bg-rose-400'"
-            />
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div class="text-sm font-medium text-slate-800">{{ h.title }}</div>
-                <p class="mt-0.5 text-xs leading-5 text-slate-500">
-                  {{ h.userMessage || h.description || '—' }}
-                </p>
-                <div class="mt-1 text-[11px] text-slate-400">
-                  {{ formatTime(h.startedAt) }}
-                  <template v-if="h.resolvedAt"> → {{ formatTime(h.resolvedAt) }}</template>
-                  · 持续约 {{ h.durationMinutes }} 分钟
-                </div>
-              </div>
-              <span class="rounded-full bg-slate-50 px-2 py-0.5 text-[11px] text-slate-500">
-                {{ h.statusLabel || h.status }}
-              </span>
-            </div>
-          </li>
-          <li v-if="!loading && history.length === 0" class="text-sm text-slate-400">
-            暂无历史事件
-          </li>
-        </ol>
+        <div class="mb-4 flex items-center justify-between">
+          <h2 class="text-sm font-medium text-slate-800">事件历史</h2>
+          <router-link to="/incidents" class="text-xs text-indigo-600 hover:underline">
+            查看全部
+          </router-link>
+        </div>
+        <IncidentTimeline
+          :items="historyItems"
+          empty-text="暂无历史事件"
+        />
+      </section>
+
+      <section class="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
+        <h2 class="text-sm font-medium text-slate-800">Subscribe Updates</h2>
+        <p class="mt-1 text-xs text-slate-400">事件发生时自动通知（邮箱 / Webhook / 站内）</p>
+        <div class="mt-4 flex flex-wrap gap-2">
+          <el-select v-model="subChannel" class="w-32">
+            <el-option label="邮箱" value="email" />
+            <el-option label="Webhook" value="webhook" />
+            <el-option label="站内通知" value="inapp" />
+          </el-select>
+          <el-input
+            v-model="subTarget"
+            class="min-w-[220px] flex-1"
+            :placeholder="subPlaceholder"
+          />
+          <el-button type="primary" :loading="submitting" @click="subscribe">
+            订阅
+          </el-button>
+        </div>
       </section>
     </main>
   </div>
@@ -196,14 +169,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import {
-  CircleCheckFilled,
-  CircleCloseFilled,
-  QuestionFilled,
-  WarningFilled,
-} from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import http from '@/api/http'
-import BrandLogo from '@/components/BrandLogo.vue'
+import { healthApi } from '@/api'
+import StatusOverview from '@/components/status/StatusOverview.vue'
+import UptimeChart from '@/components/status/UptimeChart.vue'
+import StatusCalendar from '@/components/status/StatusCalendar.vue'
+import ServiceCard from '@/components/status/ServiceCard.vue'
+import IncidentTimeline from '@/components/status/IncidentTimeline.vue'
 
 interface StatusModel {
   modelId: string
@@ -215,14 +188,25 @@ interface StatusModel {
   currentStatus: string
   averageLatency: number
   availability: number
+  effectiveSuccessRate?: number
   lastCheck?: string
   label?: string
+  operationalLabel?: string
   impactDescription?: string
+  href?: string
   activeIncident?: {
     id: string
     title: string
     userMessage?: string
     severity?: string
+    status?: string
+    statusLabel?: string
+    statusLabelZh?: string
+    recoveryStatus?: string
+    impactScope?: string
+    impactScopeLabel?: string
+    rootCause?: string
+    rootCauseSummary?: string
   } | null
 }
 
@@ -235,18 +219,20 @@ interface IncidentItem {
   severityLabel?: string
   status: string
   statusLabel?: string
+  statusLabelZh?: string
   modelName?: string
-  affectedFeature?: string
-  affectedFeatureLabel?: string
   impactScope?: string
   impactScopeLabel?: string
+  rootCause?: string
+  rootCauseSummary?: string
   startedAt: string
   resolvedAt?: string | null
   durationMinutes?: number
+  durationLabel?: string
 }
 
 const loading = ref(true)
-const models = ref<StatusModel[]>([])
+const components = ref<StatusModel[]>([])
 const activeIncidents = ref<IncidentItem[]>([])
 const history = ref<IncidentItem[]>([])
 const summary = ref({
@@ -260,6 +246,14 @@ const overall = ref('unknown')
 const overallLabel = ref('状态未知')
 const updatedAt = ref('')
 const errorMsg = ref('')
+const uptimeAverage = ref<number | null>(null)
+const uptimePoints = ref<Array<{ date: string; availability: number | null }>>([])
+const calendarCells = ref<any[]>([])
+
+const subChannel = ref<'email' | 'webhook' | 'inapp'>('email')
+const subTarget = ref('')
+const submitting = ref(false)
+
 let timer: ReturnType<typeof setInterval> | null = null
 let es: EventSource | null = null
 
@@ -267,45 +261,47 @@ const updatedText = computed(() =>
   updatedAt.value ? `更新于 ${new Date(updatedAt.value).toLocaleString()}` : '',
 )
 
-const overallBadgeClass = computed(() => {
-  if (overall.value === 'operational') return 'bg-emerald-50 text-emerald-700'
-  if (overall.value === 'degraded') return 'bg-amber-50 text-amber-700'
-  if (overall.value === 'outage') return 'bg-rose-50 text-rose-700'
-  return 'bg-slate-100 text-slate-500'
+const historyItems = computed(() =>
+  history.value.map((h) => ({
+    id: h.id,
+    title: h.title,
+    message: h.rootCause
+      ? `问题定位：${h.rootCause}`
+      : `${h.statusLabel || h.status}${h.statusLabelZh ? ` · ${h.statusLabelZh}` : ''} · ${h.durationLabel || (h.durationMinutes ? `约 ${h.durationMinutes} 分钟` : '')}`.trim(),
+    status: h.status,
+    statusLabel: h.statusLabelZh
+      ? `${h.statusLabel} · ${h.statusLabelZh}`
+      : h.statusLabel,
+    severity: h.severity,
+    severityLabel: h.severityLabel,
+    startedAt: h.startedAt,
+    resolvedAt: h.resolvedAt,
+    durationMinutes: h.durationMinutes,
+    durationLabel: h.durationLabel,
+    link: `/incidents/${h.id}`,
+  })),
+)
+
+const subPlaceholder = computed(() => {
+  if (subChannel.value === 'email') return 'you@example.com'
+  if (subChannel.value === 'webhook') return 'https://example.com/hooks/status'
+  return 'userId 或任意标识'
 })
-
-const overallIcon = computed(() => {
-  if (overall.value === 'operational') return CircleCheckFilled
-  if (overall.value === 'degraded') return WarningFilled
-  if (overall.value === 'outage') return CircleCloseFilled
-  return QuestionFilled
-})
-
-function statusLabel(s: string) {
-  if (s === 'HEALTHY') return '正常运行'
-  if (s === 'DEGRADED') return '性能降级'
-  if (s === 'OFFLINE') return '服务不可用'
-  return '未知'
-}
-
-function statusIcon(s: string) {
-  if (s === 'HEALTHY') return CircleCheckFilled
-  if (s === 'DEGRADED') return WarningFilled
-  if (s === 'OFFLINE') return CircleCloseFilled
-  return QuestionFilled
-}
-
-function badgeClass(s: string) {
-  if (s === 'HEALTHY') return 'bg-emerald-50 text-emerald-700'
-  if (s === 'DEGRADED') return 'bg-amber-50 text-amber-700'
-  if (s === 'OFFLINE') return 'bg-rose-50 text-rose-700'
-  return 'bg-slate-100 text-slate-500'
-}
 
 function severityClass(s: string) {
-  if (s === 'CRITICAL') return 'bg-rose-100 text-rose-800'
-  if (s === 'HIGH') return 'bg-orange-100 text-orange-800'
-  if (s === 'MEDIUM') return 'bg-amber-100 text-amber-800'
+  const v = (s || '').toUpperCase()
+  if (v === 'CRITICAL') return 'bg-rose-100 text-rose-800'
+  if (v === 'MAJOR' || v === 'HIGH') return 'bg-orange-100 text-orange-800'
+  if (v === 'MINOR' || v === 'MEDIUM') return 'bg-amber-100 text-amber-800'
+  if (v === 'LOW') return 'bg-slate-100 text-slate-600'
+  return 'bg-slate-100 text-slate-600'
+}
+
+function statusClass(s?: string) {
+  if (s === 'resolved') return 'bg-emerald-100 text-emerald-800'
+  if (s === 'monitoring') return 'bg-amber-100 text-amber-800'
+  if (s === 'identified') return 'bg-orange-100 text-orange-800'
+  if (s === 'investigating') return 'bg-rose-100 text-rose-800'
   return 'bg-slate-100 text-slate-600'
 }
 
@@ -317,7 +313,7 @@ function formatTime(v?: string | Date | null) {
 async function load() {
   try {
     const { data } = await http.get('/api/status', { silent: true } as any)
-    models.value = data.models || []
+    components.value = data.components || data.models || []
     summary.value = {
       total: 0,
       healthy: 0,
@@ -331,14 +327,38 @@ async function load() {
     activeIncidents.value = data.incidents?.active || []
     history.value = data.incidents?.history || []
     updatedAt.value = data.updatedAt || new Date().toISOString()
+    uptimeAverage.value = data.uptime90?.averageAvailability ?? null
+    uptimePoints.value = data.uptime90?.points || []
+    calendarCells.value = data.calendar90 || []
     errorMsg.value = ''
   } catch (e: unknown) {
     errorMsg.value =
       e && typeof e === 'object' && 'message' in e
         ? String((e as Error).message)
-        : '无法加载状态（请确认后端已重启并迁移数据库）'
+        : '无法加载状态（请确认后端已迁移并重启）'
   } finally {
     loading.value = false
+  }
+}
+
+async function subscribe() {
+  if (!subTarget.value.trim()) {
+    ElMessage.warning('请填写订阅目标')
+    return
+  }
+  submitting.value = true
+  try {
+    await healthApi.subscribe({
+      channel: subChannel.value,
+      target: subTarget.value.trim(),
+    })
+    ElMessage.success('订阅成功')
+    subTarget.value = ''
+  } catch (e: any) {
+    const msg = e?.response?.data?.message || e?.message || '订阅失败'
+    ElMessage.error(Array.isArray(msg) ? msg.join(', ') : String(msg))
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -355,7 +375,7 @@ onMounted(() => {
       es = null
     }
   } catch {
-    // 回退轮询即可
+    // 回退轮询
   }
 })
 

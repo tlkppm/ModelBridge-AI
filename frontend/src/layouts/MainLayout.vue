@@ -148,6 +148,14 @@
           </el-select>
         </div>
         <div class="flex items-center gap-4">
+          <a
+            href="https://github.com/tlkppm/ModelBridge-AI"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="hidden text-sm text-slate-500 hover:text-slate-800 sm:inline"
+          >
+            GitHub
+          </a>
           <router-link
             v-if="alerts.hasAlert"
             to="/status"
