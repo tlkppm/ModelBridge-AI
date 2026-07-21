@@ -1,0 +1,1243 @@
+// ModelBridge AI - Prisma Schema
+// 数据库：SQLite（后续可切换 PostgreSQL，仅改 provider + url）
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// 用户角色
+enum Role {
+  USER
+  ADMIN
+}
+
+/// 通用状态（用户账号含 BANNED/PENDING/LOCKED；其它资源主要用 ACTIVE/DISABLED）
+enum Status {
+  ACTIVE
+  DISABLED
+  BANNED
+  PENDING
+  LOCKED
+}
+
+/// 模型健康状态
+enum HealthStatus {
+  HEALTHY
+  DEGRADED
+  OFFLINE
+  UNKNOWN
+}
+
+/// 用户表（兼容 JWT 的 role 枚举 + 扩展企业级字段）
+model User {
+  id                   String    @id @default(uuid())
+  username             String    @unique
+  email                String    @unique
+  /// bcrypt 哈希（对外称 password_hash）
+  password             String
+  phone                String    @default("")
+  avatar               String    @default("")
+  nickname             String    @default("")
+  /// 兼容既有鉴权：USER / ADMIN
+  role                 Role      @default(USER)
+  /// RBAC 角色码：SUPER_ADMIN / ADMIN / OPERATOR / SUPPORT / USER / VIP_USER
+  roleCode             String    @default("USER")
+  status               Status    @default(ACTIVE)
+  /// STANDARD | VERIFIED | VIP | ENTERPRISE | DEVELOPER
+  levelCode            String    @default("STANDARD")
+  balance              Float     @default(0)
+  timezone             String    @default("Asia/Shanghai")
+  language             String    @default("zh-CN")
+  emailVerified        Boolean   @default(false)
+  ipWhitelist          String    @default("")
+  riskScore            Int       @default(0)
+  /// LOW | MEDIUM | HIGH
+  riskLevel            String    @default("LOW")
+  loginFailCount       Int       @default(0)
+  loginLockedUntil     DateTime?
+  lastLoginAt          DateTime?
+  lastLoginIp          String    @default("")
+  onboardingDone       Boolean   @default(false)
+  /// 下次登录强制改密
+  forcePasswordChange  Boolean   @default(false)
+  banReason            String    @default("")
+  banNote              String    @default("")
+  bannedAt             DateTime?
+  bannedUntil          DateTime?
+  /// 软删除时间
+  deletedAt            DateTime?
+  /// API 权限：* 或 chat,images 等逗号分隔
+  apiPermissions       String    @default("*")
+  maxConcurrency       Int       @default(0)
+  rateLimitPerMin      Int       @default(0)
+  /// Stripe Customer id（cus_...）；不存卡号
+  stripeCustomerId     String    @default("")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  apiKeys              ApiKey[]
+  usageLogs            UsageLog[]
+  auditLogs            AuditLog[]
+  userPlans            UserPlan[]
+  planUsageLogs        PlanUsageLog[]
+  privacySetting       UserPrivacySetting?
+  files                UserFile[]
+  loginLogs            LoginLog[]
+  projects             Project[]
+  quotas               UserQuota[]
+  notifications        UserNotification[]
+  consents             UserConsent[]
+  twoFactor            UserTwoFactor?
+  ownedOrgs            Organization[]       @relation("OrgOwner")
+  orgMemberships       OrganizationMember[]
+  sessions             UserSession[]
+  balanceTransactions  BalanceTransaction[]
+  paymentOrders        PaymentOrder[]
+  ownedWorkspaces      Workspace[]          @relation("WorkspaceOwner")
+  workspaceMemberships WorkspaceMember[]
+  workspaceUsages      WorkspaceUsage[]
+
+  @@index([roleCode])
+  @@index([levelCode])
+  @@index([riskLevel])
+  @@index([status])
+  @@index([deletedAt])
+  @@index([stripeCustomerId])
+  @@map("users")
+}
+
+/// API Key 表
+model ApiKey {
+  id          String    @id @default(uuid())
+  userId      String
+  projectId   String?
+  /// 空=个人 Key；有值=工作空间 Key（消费团队额度）
+  workspaceId String?
+  key         String    @unique
+  name        String    @default("default")
+  status      Status    @default(ACTIVE)
+  /// PLAN=扣套餐额度  BALANCE=扣账户余额
+  billingMode String    @default("BALANCE")
+  /// 权限：* 或 chat,embeddings 等逗号分隔
+  permissions String    @default("*")
+  /// Key 级 IP 白名单，逗号分隔
+  ipWhitelist String    @default("")
+  expiresAt   DateTime?
+  usageCount  Int       @default(0)
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  usageLogs UsageLog[]
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([workspaceId])
+  @@map("api_keys")
+}
+
+/// 供应商 / 渠道表
+model Provider {
+  id                  String        @id @default(uuid())
+  name                String        @unique
+  baseUrl             String
+  apiKey              String
+  /// 品牌标识：openai / anthropic / deepseek ... 用于官方 Logo
+  brand               String        @default("")
+  status              Status        @default(ACTIVE)
+  priority            Int           @default(100)
+  weight              Int           @default(1)
+  remark              String        @default("")
+  consecutiveFailures Int           @default(0)
+  healthStatus        HealthStatus  @default(UNKNOWN)
+  lastHealthCheck     DateTime?
+  lastHealthError     String        @default("")
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  models Model[]
+  keys   ProviderKey[]
+
+  @@map("providers")
+}
+
+/// 渠道多 Key 健康池
+model ProviderKey {
+  id                  String    @id @default(uuid())
+  providerId          String
+  name                String    @default("default")
+  apiKey              String
+  status              Status    @default(ACTIVE)
+  isolated            Boolean   @default(false)
+  consecutiveFailures Int       @default(0)
+  lastLatency         Int       @default(0)
+  lastCheck           DateTime?
+  lastError           String    @default("")
+  successCount        Int       @default(0)
+  failCount           Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId])
+  @@map("provider_keys")
+}
+
+/// 模型表
+model Model {
+  id            String   @id @default(uuid())
+  providerId    String
+  name          String   @unique
+  displayName   String
+  /// 品牌标识（可覆盖渠道 brand）
+  brand         String   @default("")
+  /// openai | anthropic | gemini | azure | ollama | openai_compatible | custom
+  protocol      String   @default("openai_compatible")
+  /// 角色摘要（用户侧展示，非完整 prompt）
+  roleLabel     String   @default("")
+  /// 是否对用户展示完整 System Prompt
+  showPrompt    Boolean  @default(false)
+  inputPrice    Float    @default(0)
+  outputPrice   Float    @default(0)
+  price         Float    @default(0)
+  maxTokens     Int      @default(4096)
+  enabled       Boolean  @default(true)
+  description   String   @default("")
+  failoverGroup String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  provider     Provider            @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  healthLogs   ModelHealthLog[]
+  modelStatus  ModelStatus?
+  planModels   PlanModel[]
+  incidents    IncidentEvent[]
+  capabilities ModelCapability?
+  systemPrompt ModelSystemPrompt?
+  promptVersions ModelPromptVersion[]
+
+  @@index([providerId])
+  @@index([failoverGroup])
+  @@index([protocol])
+  @@map("models")
+}
+
+/// 模型能力
+model ModelCapability {
+  id               String  @id @default(uuid())
+  modelId          String  @unique
+  textSupport      Boolean @default(true)
+  visionSupport    Boolean @default(false)
+  imageGeneration  Boolean @default(false)
+  audioInput       Boolean @default(false)
+  audioOutput      Boolean @default(false)
+  embedding        Boolean @default(false)
+  functionCalling  Boolean @default(true)
+  streaming        Boolean @default(true)
+  toolsSupport     Boolean @default(true)
+  jsonMode         Boolean @default(true)
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@map("model_capabilities")
+}
+
+/// 模型默认角色提示词（当前生效）
+model ModelSystemPrompt {
+  id            String   @id @default(uuid())
+  modelId       String   @unique
+  /// 展示名 / 角色名
+  title         String   @default("")
+  prompt        String   @default("")
+  enabled       Boolean  @default(true)
+  /// 数字越大优先级越高
+  priority      Int      @default(100)
+  /// false=禁止用户 system 覆盖平台注入
+  allowOverride Boolean  @default(true)
+  version       Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@map("model_system_prompts")
+}
+
+/// Prompt 历史版本
+model ModelPromptVersion {
+  id        String   @id @default(uuid())
+  modelId   String
+  prompt    String
+  title     String   @default("")
+  version   Int
+  note      String   @default("")
+  createdAt DateTime @default(now())
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([modelId, version])
+  @@index([modelId])
+  @@map("model_prompt_versions")
+}
+
+/// 用户上传文件（协议层附件）
+model UserFile {
+  id        String   @id @default(uuid())
+  userId    String
+  filename  String
+  mimeType  String   @default("application/octet-stream")
+  size      Int      @default(0)
+  /// 本地相对路径或外部 URL
+  url       String   @default("")
+  /// 解析后的文本摘要（可选）
+  extracted String   @default("")
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("files")
+}
+
+/// 模型当前状态
+model ModelStatus {
+  id                    String       @id @default(uuid())
+  modelId               String       @unique
+  currentStatus         HealthStatus @default(UNKNOWN)
+  lastCheck             DateTime?
+  averageLatency        Int          @default(0)
+  /// 历史 HTTP/探测可用性（兼容）
+  availability          Float        @default(0)
+  /// AI 有效成功率（response_valid）
+  effectiveSuccessRate  Float        @default(0)
+  responseValidRate     Float        @default(0)
+  healthScore           Int          @default(0)
+  consecutiveFailures   Int          @default(0)
+  successCount          Int          @default(0)
+  failCount             Int          @default(0)
+  timeoutCount          Int          @default(0)
+  lastError             String       @default("")
+  lastErrorType         String       @default("")
+  lastStatusCode        Int          @default(0)
+  layer1Ok              Boolean      @default(false)
+  layer2Ok              Boolean      @default(false)
+  layer3Ok              Boolean      @default(false)
+  layer4Score           Int          @default(0)
+  updatedAt             DateTime     @updatedAt
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@map("model_status")
+}
+
+/// 模型健康检测日志
+model ModelHealthLog {
+  id           String       @id @default(uuid())
+  modelId      String
+  status       HealthStatus
+  responseTime Int          @default(0)
+  successRate  Float        @default(0)
+  errorCount   Int          @default(0)
+  success      Boolean      @default(false)
+  statusCode   Int          @default(0)
+  errorMessage String       @default("")
+  detail       String       @default("")
+  checkedAt    DateTime     @default(now())
+
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@index([modelId])
+  @@index([checkedAt])
+  @@map("model_health_logs")
+}
+
+/// 系统通知
+model SystemNotification {
+  id        String   @id @default(uuid())
+  level     String   @default("info")
+  title     String
+  message   String
+  resource  String   @default("")
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("system_notifications")
+}
+
+/// 公开异常事件（用户侧 Status 页）
+model IncidentEvent {
+  id              String    @id @default(uuid())
+  modelId         String?
+  modelName       String    @default("")
+  title           String
+  description     String    @default("")
+  /// LOW | MEDIUM | HIGH | CRITICAL
+  severity        String    @default("MEDIUM")
+  /// investigating | identified | monitoring | resolved
+  status          String    @default("investigating")
+  /// chat | embedding | all
+  affectedFeature String    @default("chat")
+  /// all | partial
+  impactScope     String    @default("partial")
+  /// 用户友好说明
+  userMessage     String    @default("")
+  /// auto | manual
+  source          String    @default("auto")
+  startedAt       DateTime  @default(now())
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  model Model? @relation(fields: [modelId], references: [id], onDelete: SetNull)
+
+  @@index([modelId])
+  @@index([status])
+  @@index([startedAt])
+  @@index([severity])
+  @@map("incident_events")
+}
+
+/// 使用日志
+model UsageLog {
+  id               String   @id @default(uuid())
+  userId           String
+  apiKeyId         String?
+  model            String
+  providerName     String   @default("")
+  promptTokens     Int      @default(0)
+  completionTokens Int      @default(0)
+  totalTokens      Int      @default(0)
+  cost             Float    @default(0)
+  latencyMs        Int      @default(0)
+  statusCode       Int      @default(200)
+  /// 上游业务状态码/标签
+  providerStatus   String   @default("")
+  success          Boolean  @default(true)
+  /// 是否真实可用响应（非 200+error / 空 choices）
+  responseValid    Boolean  @default(true)
+  errorType        String   @default("")
+  errorMessage     String   @default("")
+  healthScore      Int      @default(0)
+  ip               String   @default("")
+  stream           Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apiKey ApiKey? @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([model])
+  @@index([responseValid])
+  @@map("usage_logs")
+}
+
+/// 审计日志
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  action    String
+  resource  String   @default("")
+  detail    String   @default("")
+  ip        String   @default("")
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+/// 订阅套餐
+model Plan {
+  id              String   @id @default(uuid())
+  name            String   @unique
+  description     String   @default("")
+  monthlyPrice    Float    @default(0)
+  yearlyPrice     Float    @default(0)
+  status          Status   @default(ACTIVE)
+  displayOrder    Int      @default(100)
+  /// PERSONAL | WORKSPACE
+  planType        String   @default("PERSONAL")
+  /// Stripe Price ids（订阅用）；空则仅本地/余额购买
+  stripePriceIdMonthly String @default("")
+  stripePriceIdYearly  String @default("")
+  /// Workspace 席位单价（展示/本地）；Stripe 用 stripeSeatPriceId
+  seatPrice       Float    @default(0)
+  /// 套餐含席位数（Workspace）
+  includedSeats   Int      @default(1)
+  stripeSeatPriceId String @default("")
+  /// 每周可用小时，0=不限
+  weeklyHours     Float    @default(0)
+  /// 每日可用小时，0=不限（每天 00:00 重置）
+  dailyHours      Float    @default(0)
+  /// 每月可用小时，0=不限
+  monthlyHours    Float    @default(0)
+  /// 每月 Token，0=不限
+  monthlyTokens   Int      @default(0)
+  /// 每月 AI Credit（USD），0=不限；用户侧主展示维度
+  monthlyCredit   Float    @default(0)
+  /// 每日请求次数，0=不限
+  dailyRequests   Int      @default(0)
+  /// 每月请求次数，0=不限
+  monthlyRequests Int      @default(0)
+  /// 是否全部模型
+  allowAllModels  Boolean  @default(false)
+  /// 缓存命中是否不扣套餐额度
+  cacheHitFree    Boolean  @default(true)
+  highlight       Boolean  @default(false)
+  badge           String   @default("")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  models        PlanModel[]
+  userPlans     UserPlan[]
+  planUsageLogs PlanUsageLog[]
+  workspaces    Workspace[]
+
+  @@index([planType])
+  @@map("plans")
+}
+
+/// 套餐绑定模型
+model PlanModel {
+  id      String @id @default(uuid())
+  planId  String
+  modelId String
+
+  plan  Plan  @relation(fields: [planId], references: [id], onDelete: Cascade)
+  model Model @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, modelId])
+  @@index([planId])
+  @@index([modelId])
+  @@map("plan_models")
+}
+
+/// 用户订阅记录
+model UserPlan {
+  id           String   @id @default(uuid())
+  userId       String
+  planId       String
+  startTime    DateTime @default(now())
+  endTime      DateTime?
+  /// ACTIVE / EXPIRED / CANCELLED
+  status       String   @default("ACTIVE")
+  /// WEEKLY / MONTHLY / YEARLY
+  billingCycle String   @default("MONTHLY")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([planId])
+  @@map("user_plans")
+}
+
+/// 套餐用量日志
+model PlanUsageLog {
+  id         String   @id @default(uuid())
+  userId     String
+  planId     String
+  modelId    String   @default("")
+  modelName  String   @default("")
+  tokens     Int      @default(0)
+  /// 用户侧 AI Credit 消耗（USD）
+  cost       Float    @default(0)
+  durationMs Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([planId])
+  @@index([createdAt])
+  @@map("plan_usage_logs")
+}
+
+/// AI 请求缓存（完整响应 / Prompt / 对话）
+model AiCache {
+  id               String    @id @default(uuid())
+  /// 含 userId + apiKeyId + model 的隔离 hash
+  cacheKey         String    @unique
+  userId           String
+  apiKeyId         String    @default("")
+  modelId          String    @default("")
+  modelName        String    @default("")
+  requestHash      String
+  requestBody      String    @default("")
+  responseBody     String    @default("")
+  promptTokens     Int       @default(0)
+  completionTokens Int       @default(0)
+  totalTokens      Int       @default(0)
+  /// 单次上游估计费用（命中时按此累计节省）
+  unitCost         Float     @default(0)
+  hitCount         Int       @default(0)
+  /// FULL | PROMPT | CONVERSATION
+  cacheType        String    @default("FULL")
+  conversationId   String    @default("")
+  expireTime       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  lastHitAt        DateTime?
+
+  @@index([userId])
+  @@index([modelName])
+  @@index([cacheType])
+  @@index([expireTime])
+  @@index([createdAt])
+  @@map("ai_cache")
+}
+
+/// 缓存日统计
+model AiCacheStat {
+  id          String   @id @default(uuid())
+  day         String   @unique
+  lookups     Int      @default(0)
+  hits        Int      @default(0)
+  misses      Int      @default(0)
+  savedTokens Int      @default(0)
+  savedCost   Float    @default(0)
+  updatedAt   DateTime @updatedAt
+
+  @@map("ai_cache_stats")
+}
+
+/// 系统配置（缓存 TTL 等）
+model SystemSetting {
+  key         String   @id
+  value       String   @default("")
+  /// string | number | boolean | json
+  type        String   @default("string")
+  description String   @default("")
+  /// general | user | api | model | cache | health | plan | billing | security | mail | notify | file | analytics | log | backup | advanced
+  group       String   @default("general")
+  updatedAt   DateTime @updatedAt
+
+  @@index([group])
+  @@map("system_settings")
+}
+
+/// 用户数据贡献 / 隐私设置
+model UserPrivacySetting {
+  id               String   @id @default(uuid())
+  userId           String   @unique
+  /// 允许匿名数据分析（默认开启）
+  analyticsEnabled Boolean  @default(true)
+  /// 允许进入 AI 改进 / 训练数据集（默认关闭）
+  trainingEnabled  Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_privacy_settings")
+}
+
+/// 关键词日聚合（匿名，无用户原文）
+model AiKeyword {
+  id           String   @id @default(uuid())
+  keyword      String
+  language     String   @default("unknown")
+  /// 任务分类：coding / writing / translation ...
+  category     String   @default("general")
+  tokenCount   Int      @default(0)
+  requestCount Int      @default(0)
+  /// YYYY-MM-DD，用于趋势
+  day          String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([keyword, language, day])
+  @@index([day])
+  @@index([category])
+  @@index([tokenCount])
+  @@map("ai_keywords")
+}
+
+/// 匿名用量样本（禁止完整聊天内容）
+model AiUsageDataset {
+  id           String   @id @default(uuid())
+  /// sha256(userId) 截断，不可逆展示身份
+  anonymousId  String   @default("")
+  modelId      String   @default("")
+  modelName    String   @default("")
+  taskType     String   @default("general")
+  requestType  String   @default("chat")
+  language     String   @default("unknown")
+  tokens       Int      @default(0)
+  latencyMs    Int      @default(0)
+  /// 提取后的关键词，逗号分隔，非完整 prompt
+  keywords     String   @default("")
+  /// 可选 1-5 评分
+  rating       Int?
+  /// pending | approved | rejected
+  reviewStatus String   @default("approved")
+  /// 是否可用于训练导出（用户 trainingEnabled）
+  forTraining  Boolean  @default(false)
+  day          String   @default("")
+  createdAt    DateTime @default(now())
+
+  @@index([modelName])
+  @@index([taskType])
+  @@index([day])
+  @@index([createdAt])
+  @@index([reviewStatus])
+  @@index([forTraining])
+  @@map("ai_usage_dataset")
+}
+
+// =========================
+// 企业级 IAM / 设置 / 安全
+// =========================
+
+/// RBAC 角色定义
+model AppRole {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  description String   @default("")
+  status      Status   @default(ACTIVE)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  description String   @default("")
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String @id @default(uuid())
+  roleId       String
+  permissionId String
+
+  role       AppRole    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@map("role_permissions")
+}
+
+/// 用户等级
+model UserLevel {
+  id          String @id @default(uuid())
+  code        String @unique
+  levelName   String
+  priority    Int    @default(100)
+  rateLimit   Int    @default(60)
+  dailyLimit  Int    @default(0)
+  description String @default("")
+
+  @@map("user_levels")
+}
+
+/// 登录日志
+model LoginLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  username  String   @default("")
+  ip        String   @default("")
+  device    String   @default("")
+  browser   String   @default("")
+  location  String   @default("")
+  /// SUCCESS | FAIL | LOCKED
+  status    String   @default("SUCCESS")
+  message   String   @default("")
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([status])
+  @@map("login_logs")
+}
+
+/// 登录会话 / 设备
+model UserSession {
+  id         String   @id @default(uuid())
+  userId     String
+  tokenHash  String   @unique
+  device     String   @default("")
+  browser    String   @default("")
+  ip         String   @default("")
+  lastSeenAt DateTime @default(now())
+  revoked    Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+/// OpenAI 风格项目
+model Project {
+  id          String   @id @default(uuid())
+  userId      String
+  name        String
+  description String   @default("")
+  status      Status   @default(ACTIVE)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apiKeys ApiKey[]
+
+  @@index([userId])
+  @@map("projects")
+}
+
+/// 用户额度
+model UserQuota {
+  id        String    @id @default(uuid())
+  userId    String
+  /// TOKEN | REQUEST | CONCURRENCY | TIME
+  quotaType String
+  total     Float     @default(0)
+  used      Float     @default(0)
+  frozen    Boolean   @default(false)
+  resetTime DateTime?
+  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, quotaType])
+  @@index([userId])
+  @@map("user_quotas")
+}
+
+/// 用户站内通知
+model UserNotification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  content   String   @default("")
+  /// system | plan | quota | model | security | activity
+  type      String   @default("system")
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([createdAt])
+  @@map("user_notifications")
+}
+
+/// 协议同意记录（含充值协议 RECHARGE）
+model UserConsent {
+  id            String   @id @default(uuid())
+  userId        String
+  /// terms | privacy | RECHARGE
+  agreementType String
+  version       String   @default("1.0")
+  ip            String   @default("")
+  userAgent     String   @default("")
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([agreementType, version])
+  @@map("user_consents")
+}
+
+/// 2FA 预留
+model UserTwoFactor {
+  id      String  @id @default(uuid())
+  userId  String  @unique
+  secret  String  @default("")
+  enabled Boolean @default(false)
+  /// JSON：备份码 sha256 哈希数组
+  backupCodes String @default("[]")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_2fa")
+}
+
+/// 企业组织（预留）
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  ownerId   String
+  createdAt DateTime @default(now())
+
+  owner   User                 @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members OrganizationMember[]
+
+  @@index([ownerId])
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  /// OWNER | ADMIN | MEMBER
+  role           String   @default("MEMBER")
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("organization_members")
+}
+
+/// 系统配置变更日志
+model SystemConfigLog {
+  id         String   @id @default(uuid())
+  adminId    String?
+  settingKey String
+  oldValue   String   @default("")
+  newValue   String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@index([settingKey])
+  @@index([createdAt])
+  @@map("system_config_logs")
+}
+
+/// 上游错误码映射
+model ProviderErrorCode {
+  id        String @id @default(uuid())
+  provider  String @default("*")
+  errorCode String
+  errorType String
+  /// LOW | MEDIUM | HIGH | CRITICAL
+  severity  String @default("MEDIUM")
+  /// none | isolate_key | degrade | switch
+  action    String @default("none")
+  message   String @default("")
+
+  @@unique([provider, errorCode])
+  @@map("provider_error_codes")
+}
+
+/// 可创建/作废的注册邀请码（非全局固定码）
+model InviteCode {
+  id        String    @id @default(uuid())
+  code      String    @unique
+  note      String    @default("")
+  /// 0 = 不限次数
+  maxUses   Int       @default(1)
+  usedCount Int       @default(0)
+  expiresAt DateTime?
+  status    Status    @default(ACTIVE)
+  createdBy String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("invite_codes")
+}
+
+/// 管理员对用户的操作日志
+model AdminActionLog {
+  id           String   @id @default(uuid())
+  adminId      String?
+  targetUserId String?
+  action       String
+  description  String   @default("")
+  ip           String   @default("")
+  createdAt    DateTime @default(now())
+
+  @@index([adminId])
+  @@index([targetUserId])
+  @@index([createdAt])
+  @@map("admin_action_logs")
+}
+
+/// 支付商户（Stripe 等多商户）
+model PaymentAccount {
+  id                 String   @id @default(uuid())
+  provider           String   @default("stripe")
+  name               String
+  accountId          String   @default("")
+  secretKeyEncrypted String   @default("")
+  publishableKey     String   @default("")
+  webhookSecretEnc   String   @default("")
+  accessTokenEnc     String   @default("")
+  refreshTokenEnc    String   @default("")
+  /// test | live
+  mode               String   @default("test")
+  status             Status   @default(ACTIVE)
+  isDefault          Boolean  @default(false)
+  region             String   @default("")
+  createdBy          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  orders PaymentOrder[]
+
+  @@index([provider])
+  @@index([status])
+  @@map("payment_accounts")
+}
+
+/// 充值 / 套餐支付订单
+model PaymentOrder {
+  id                String   @id @default(uuid())
+  userId            String
+  amount            Float
+  currency          String   @default("USD")
+  paymentProvider   String   @default("stripe")
+  paymentAccountId  String?
+  /// recharge | plan
+  orderType         String   @default("recharge")
+  planId            String?
+  /// pending | paid | failed | cancelled | refunded
+  orderStatus       String   @default("pending")
+  transactionId     String   @default("")
+  checkoutSessionId String   @default("")
+  metadata          String   @default("")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account PaymentAccount?  @relation(fields: [paymentAccountId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([orderStatus])
+  @@index([createdAt])
+  @@map("payment_orders")
+}
+
+/// 余额流水
+model BalanceTransaction {
+  id            String   @id @default(uuid())
+  userId        String
+  /// recharge | consume | refund | gift | adjust
+  type          String
+  amount        Float
+  beforeBalance Float
+  afterBalance  Float
+  description   String   @default("")
+  orderId       String?
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("balance_transactions")
+}
+
+/// 支付请求/回调日志
+model PaymentLog {
+  id        String   @id @default(uuid())
+  orderId   String?
+  event     String   @default("")
+  request   String   @default("")
+  response  String   @default("")
+  status    String   @default("")
+  error     String   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("payment_logs")
+}
+
+/// Stripe 订阅镜像（不存卡；个人/工作空间共用）
+model BillingSubscription {
+  id                   String    @id @default(uuid())
+  /// USER | WORKSPACE
+  ownerType            String
+  ownerId              String
+  stripeCustomerId     String    @default("")
+  stripeSubscriptionId String    @unique
+  /// active | past_due | canceled | unpaid | incomplete | trialing | ...
+  status               String    @default("incomplete")
+  priceId              String    @default("")
+  /// 席位 quantity 等
+  quantity             Int       @default(1)
+  planId               String?
+  currentPeriodEnd     DateTime?
+  cancelAtPeriodEnd    Boolean   @default(false)
+  metadata             String    @default("")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([ownerType, ownerId])
+  @@index([stripeCustomerId])
+  @@index([status])
+  @@map("billing_subscriptions")
+}
+
+/// AI 工作空间
+model Workspace {
+  id               String    @id @default(uuid())
+  name             String
+  avatar           String    @default("")
+  description      String    @default("")
+  ownerId          String
+  planId           String?
+  status           Status    @default(ACTIVE)
+  /// 当前席位容量（含免费首席）
+  seatCount        Int       @default(1)
+  timezone         String    @default("Asia/Shanghai")
+  defaultModelId   String    @default("")
+  stripeCustomerId String    @default("")
+  softDeletedAt    DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  owner       User                     @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  plan        Plan?                    @relation(fields: [planId], references: [id], onDelete: SetNull)
+  members     WorkspaceMember[]
+  invites     WorkspaceInviteToken[]
+  permissions WorkspacePermission[]
+  usages      WorkspaceUsage[]
+  apiKeys     ApiKey[]
+
+  @@index([ownerId])
+  @@index([planId])
+  @@index([status])
+  @@index([softDeletedAt])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String   @id @default(uuid())
+  workspaceId String
+  userId      String
+  /// OWNER | ADMIN | MEMBER | GUEST
+  role        String   @default("MEMBER")
+  /// ACTIVE | INVITED | DISABLED
+  status      String   @default("ACTIVE")
+  joinedAt    DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@index([workspaceId, status])
+  @@map("workspace_members")
+}
+
+model WorkspaceInviteToken {
+  id          String    @id @default(uuid())
+  workspaceId String
+  token       String    @unique
+  email       String    @default("")
+  maxUses     Int       @default(1)
+  usedCount   Int       @default(0)
+  expiresAt   DateTime?
+  createdBy   String?
+  createdAt   DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([email])
+  @@map("workspace_invite_tokens")
+}
+
+/// 角色或成员级权限模板（flags JSON）
+model WorkspacePermission {
+  id             String @id @default(uuid())
+  workspaceId    String
+  /// role:OWNER 或 member:<memberId>
+  roleOrMemberId String
+  /// { modelAccess, imageGen, fileUpload, apiCall, viewUsage }
+  flags          String @default("{}")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, roleOrMemberId])
+  @@index([workspaceId])
+  @@map("workspace_permissions")
+}
+
+model WorkspaceUsage {
+  id          String   @id @default(uuid())
+  workspaceId String
+  userId      String?
+  modelId     String   @default("")
+  modelName   String   @default("")
+  tokens      Int      @default(0)
+  /// 用户侧 AI Credit 消耗（USD）
+  cost        Float    @default(0)
+  requests    Int      @default(1)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([userId])
+  @@map("workspace_usages")
+}
+
+/// 人机验证日志
+model CaptchaLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  ip        String   @default("")
+  /// cloudflare_turnstile | google_recaptcha
+  provider  String   @default("cloudflare_turnstile")
+  /// login | register | forgot_password | reset_password | api_key | payment | test
+  action    String   @default("")
+  success   Boolean  @default(false)
+  message   String   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([ip, createdAt])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("captcha_logs")
+}
+
+/// 协议版本（充值协议等）
+model Agreement {
+  id        String   @id @default(uuid())
+  /// RECHARGE | TERMS | PRIVACY
+  type      String
+  title     String
+  content   String
+  version   String
+  /// DRAFT | PUBLISHED | ARCHIVED
+  status    String   @default("DRAFT")
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([type, status])
+  @@index([type, version])
+  @@map("agreements")
+}

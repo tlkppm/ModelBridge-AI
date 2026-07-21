@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability / 安全漏洞
+    url: https://github.com/tlkppm/ModelBridge-AI/security/advisories/new
+    about: Private security report only. Do not open a public issue.
+  - name: Documentation / 文档
+    url: https://github.com/tlkppm/ModelBridge-AI/blob/main/README.md
+    about: Start with README (EN/ZH) and docs/

@@ -1,0 +1,19 @@
+# 统一换行：源码 LF，避免 Windows 检出后 Docker 入口脚本 CRLF 报错
+* text=auto eol=lf
+
+*.ps1 text eol=crlf working-tree-encoding=UTF-8
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.sh text eol=lf
+docker-entrypoint.sh text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg text
+*.sqlite binary
+*.woff binary
+*.woff2 binary

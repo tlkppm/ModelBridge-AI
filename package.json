@@ -1,0 +1,20 @@
+{
+  "name": "modelbridge-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ModelBridge AI - 模型桥接云 monorepo 入口（Windows 友好）",
+  "scripts": {
+    "init:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/init-windows.ps1",
+    "dev:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev-windows.ps1",
+    "fix:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/fix-backend-windows.ps1",
+    "docker:up": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/docker-up-windows.ps1",
+    "docker:down": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/docker-up-windows.ps1 -Down",
+    "backend:dev": "npm --prefix backend run start:dev",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "backend:build": "npm --prefix backend run build",
+    "frontend:build": "npm --prefix frontend run build"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

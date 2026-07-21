@@ -1,0 +1,42 @@
+# NOTICE
+
+ModelBridge AI
+Copyright (c) 2026 ModelBridge AI Contributors
+
+This product includes software developed by the ModelBridge AI Contributors
+and third-party open source components. Third-party software is licensed under
+the terms of their respective licenses.
+
+## Primary license
+
+ModelBridge AI source code in this repository is licensed under the MIT License.
+See the `LICENSE` file in the repository root.
+
+## Third-party notices
+
+This project depends on open source packages including, without limitation:
+
+- NestJS and related packages (MIT)
+- Vue.js, Vite, Pinia, Vue Router (MIT)
+- Element Plus (MIT)
+- Prisma (Apache-2.0)
+- Axios, ECharts, and other dependencies listed in package manifests
+
+Exact dependency licenses are defined by the package authors and may be
+reviewed via the respective `package.json` / lockfiles and package registries.
+
+## Trademarks
+
+Product names, logos, and brands mentioned in documentation (including but not
+limited to OpenAI, Anthropic, Google, Microsoft, Stripe, and others) are the
+property of their respective owners. Use of these names does not imply any
+affiliation with or endorsement by those owners.
+
+## Documentation languages
+
+- English: `README.en.md`, `docs/en/`
+- Simplified Chinese: `README.zh-CN.md`, `docs/zh-CN/`
+
+In case of conflict between translations of legal terms, the English version of
+`LICENSE`, `DISCLAIMER.md`, and `docs/en/TERMS.md` controls, unless mandatory
+local law requires otherwise.

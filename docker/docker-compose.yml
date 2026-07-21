@@ -1,0 +1,58 @@
+# ModelBridge AI - Docker Compose
+# 兼容 Windows Docker Desktop / Linux / macOS
+#
+# Windows 推荐：
+#   1. Docker Desktop + WSL2 后端
+#   2. 项目根目录 PowerShell：
+#        .\scripts\docker-up-windows.ps1
+#   3. 访问 http://localhost:8080
+#
+# 注意：
+#   - SQLite 挂载到 ../database，Windows 路径由 Docker Desktop 自动转换
+#   - 不要同时跑本地 npm start:dev 与 Docker 写同一 sqlite 文件
+#   - 若改了 JWT_SECRET 等，复制 docker/.env.example 为 docker/.env
+
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: modelbridge-backend
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      NODE_ENV: production
+      # 容器内 SQLite（正斜杠，跨平台）
+      DATABASE_URL: file:/app/database/database.sqlite
+      JWT_SECRET: ${JWT_SECRET:-modelbridge-change-me-in-production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@modelbridge.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123456}
+      DEFAULT_BALANCE: ${DEFAULT_BALANCE:-10}
+      THROTTLE_TTL_MS: ${THROTTLE_TTL_MS:-60000}
+      THROTTLE_LIMIT: ${THROTTLE_LIMIT:-120}
+    volumes:
+      # Windows Docker Desktop：相对路径挂载到项目 database 目录
+      - ../database:/app/database
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 45s
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: modelbridge-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
